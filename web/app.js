@@ -1562,6 +1562,7 @@ async function telaRotina(id) {
         <div class="f" id="blocoSemana">Dias da semana<div style="display:flex;gap:6px;flex-wrap:wrap">${DIAS.map((d, i) => `<button type="button" class="day ${r.dias_semana.includes(i) ? 'on' : ''}" data-dia="${i}" aria-pressed="${r.dias_semana.includes(i)}">${d}</button>`).join('')}</div></div>
         <div class="g2"><label class="f" id="blocoMes">Dia do mês<select name="dia_mes">${[...Array(28)].map((_, k) => `<option value="${k + 1}" ${r.dia_mes === k + 1 ? 'selected' : ''}>Dia ${k + 1}</option>`).join('')}<option value="31" ${r.dia_mes >= 29 ? 'selected' : ''}>Último dia do mês</option></select></label>
           <label class="f">Horário<input type="time" name="horario" value="${h(String(r.horario).slice(0, 5))}"></label></div>
+        <label class="f">A partir de<input type="date" name="inicia_em" value="${h(r.inicia_em || '')}"><span class="sub">A rotina só começa a rodar nesta data. Em branco: começa já no próximo horário.</span></label>
         <div class="g2"><label class="f">Período das notas<select name="periodo"><option value="mes_anterior">Mês anterior</option><option value="mes_atual" ${r.periodo === 'mes_atual' ? 'selected' : ''}>Mês atual</option></select></label>
           <label class="f">Tentativas quando der erro<select name="tentativas">${[1, 2, 3, 5].map(x => `<option ${x === r.tentativas ? 'selected' : ''}>${x}</option>`).join('')}</select></label></div>
         <div class="proxima" id="proxima"></div>
@@ -1588,10 +1589,13 @@ async function telaRotina(id) {
   const nomeDoPc = pid => pcs.find(p => p.id === pid)?.nome;
   const proxima = () => {
     const f = $('#f'); const [hh, mm] = (f.horario.value || '06:00').split(':').map(Number);
-    const dias = $$('[data-dia].on').map(b => +b.dataset.dia), dm = +f.dia_mes.value, agora = new Date();
+    const dias = $$('[data-dia].on').map(b => +b.dataset.dia), dm = +f.dia_mes.value;
+    // "A partir de": conta a partir dessa data (meia-noite), ou de agora se for antes/vazio.
+    const ini = f.inicia_em.value ? new Date(f.inicia_em.value + 'T00:00') : null;
+    const agora = ini && ini > new Date() ? new Date(ini.getTime() - 1) : new Date();
     let d = null;
     if (freq === 'mensal') {
-      for (let k = 0; k < 3 && !d; k++) {
+      for (let k = 0; k < 24 && !d; k++) {
         const base = new Date(agora.getFullYear(), agora.getMonth() + k, 1);
         const ult = new Date(base.getFullYear(), base.getMonth() + 1, 0).getDate();
         const c = new Date(base.getFullYear(), base.getMonth(), Math.min(dm, ult), hh, mm);
@@ -1636,6 +1640,7 @@ async function telaRotina(id) {
       escritorio_id: id, ativa: fd.has('ativa'), frequencia: freq, dia_mes: +fd.get('dia_mes'), dias_semana: $$('[data-dia].on').map(b => +b.dataset.dia),
       horario: fd.get('horario'), periodo: fd.get('periodo'), tentativas: +fd.get('tentativas'), pasta_destino: fd.get('pasta_destino'),
       avisar_email: fd.has('avisar_email'), resumo_diario: fd.has('resumo_diario'), avisar_whatsapp: fd.has('avisar_whatsapp'),
+      inicia_em: fd.get('inicia_em') || null,
       atualizada_em: new Date().toISOString(),
     }));
     // A rotina roda no computador escolhido em "Baixar em" (também quando é "Este computador").
