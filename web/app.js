@@ -147,20 +147,22 @@ function carregarMenu(forcar = false) {
       sb.from('execucoes').select('id,escritorio_id,status,pc_id,ie,competencia,solicitada_em,iniciada_em,escritorios(nome)')
         .in('status', ['rodando', 'aguardando_pc']).gte('solicitada_em', desde).order('solicitada_em', { ascending: false }).limit(6),
     ]);
-    const exes = exeR?.data || [], rod = exes.find(x => x.status === 'rodando');
-    let vivo = null;
-    if (rod) {   // andamento do download que está rodando: empresas terminadas / empresas do pedido
+    // 1/12/2026: um cartão para cada execução rodando (vários computadores ao mesmo tempo).
+    const exes = exeR?.data || [];
+    const vivos = await Promise.all(exes.filter(x => x.status === 'rodando').map(async rod => {   // andamento: empresas terminadas / empresas do pedido
       const [dl, tot] = await Promise.all([
         sb.from('downloads').select('empresa_id,status,mensagem,atualizado_em').eq('execucao_id', rod.id).order('atualizado_em').limit(1000),
         rod.ie ? null : sb.from('empresas').select('id', { count: 'exact', head: true }).eq('escritorio_id', rod.escritorio_id).eq('ativa', true).not('ie', 'is', null),
       ]);
+      const lista = dl?.data || [], ehDf = d => /^DF\b|Agênci@Net/.test(d.mensagem || '');
       const porEmp = {};
-      for (const d of dl?.data || []) (porEmp[d.empresa_id] = porEmp[d.empresa_id] || []).push(d);
+      for (const d of lista) if (!ehDf(d)) (porEmp[d.empresa_id] = porEmp[d.empresa_id] || []).push(d);
       const feitas = Object.values(porEmp).filter(l => l.every(d => !['fila', 'processando'].includes(d.status))).length;
+      const dfFila = new Set(lista.filter(d => ehDf(d) && ['fila', 'processando'].includes(d.status)).map(d => d.empresa_id)).size;
       const total = rod.ie ? rod.ie.split(',').filter(Boolean).length : (tot?.count || 0);
-      vivo = { exe: rod, feitas, total: Math.max(total, feitas), ult: (dl?.data || []).at(-1) || null };
-    }
-    return { alertas: al?.count || 0, pcs: pcsR?.data || [], principal: princR?.data?.versao || null, exes, vivo };
+      return { exe: rod, feitas, total: Math.max(total, feitas), dfFila, ult: lista.at(-1) || null };
+    }));
+    return { alertas: al?.count || 0, pcs: pcsR?.data || [], principal: princR?.data?.versao || null, exes, vivos };
   })();
   return st.menuP;
 }
@@ -209,15 +211,17 @@ async function layout(vez, ativo, conteudo) {
         <div ${pcs.length ? 'style="border-top:1px solid #34507E;padding-top:8px"' : ''}>${h(st.perfil.nome || st.perfil.email)}</div>
         <button type="button" id="sair">Sair</button>
       </div>`;
-  const v = m.vivo, parado = v?.ult && Date.now() - new Date(v.ult.atualizado_em) > 15 * 60000;
   const fila = m.exes.filter(x => x.status === 'aguardando_pc');
   const nomePc = id => pcs.find(p => p.id === id)?.nome;
-  const faixaVivo = v ? `<div class="card run"><div class="spin"></div><div style="min-width:0">
+  const faixaVivo = (m.vivos || []).map(v => { const parado = v.ult && Date.now() - new Date(v.ult.atualizado_em) > 15 * 60000;
+    return `<div class="card run"><div class="spin"></div><div style="min-width:0">
         <div class="t">Baixando agora · ${h(v.exe.escritorios?.nome || '')}${nomePc(v.exe.pc_id) ? ' · ' + h(nomePc(v.exe.pc_id)) : ''}${v.exe.competencia ? ' · ' + compNome(v.exe.competencia) : ''}</div>
-        <div class="d">${v.total ? `${v.feitas} de ${v.total} ${v.total === 1 ? 'empresa terminada' : 'empresas terminadas'}` : 'Começando…'}${v.ult ? ` · última novidade ${haQuanto(v.ult.atualizado_em)}${v.ult.mensagem ? ': ' + h(v.ult.mensagem) : ''}` : ''}${parado ? ' · <b>sem novidade há mais de 15 min: confira o computador</b>' : ''}</div>
+        <div class="d">${v.total ? `${v.feitas} de ${v.total} ${v.total === 1 ? 'empresa terminada' : 'empresas terminadas'}` : 'Começando…'}${v.dfFila ? ` · DF: ${v.dfFila} na fila do Agênci@Net` : ''}${v.ult ? ` · última novidade ${haQuanto(v.ult.atualizado_em)}${v.ult.mensagem ? ': ' + h(v.ult.mensagem) : ''}` : ''}${parado ? ' · <b>sem novidade há mais de 15 min: confira o computador</b>' : ''}</div>
         <div class="pb"><span style="width:${v.total ? Math.round(v.feitas / v.total * 100) : 3}%"></span></div></div>
-        <a class="btn s lk" href="#/rotina/${v.exe.escritorio_id}">Ver detalhes</a></div>` : '';
-  const faixaFila = fila.length ? `<div class="sub">Na fila: ${fila.map(x => `${h(x.escritorios?.nome || '')} aguardando ${h(nomePc(x.pc_id) || 'o computador')}`).join(' · ')}</div>` : '';
+        <a class="btn s lk" href="#/rotina/${v.exe.escritorio_id}">Ver detalhes</a></div>`; }).join('');
+  const grupos = {};
+  for (const x of fila) { const k = x.escritorio_id + '|' + x.pc_id; (grupos[k] = grupos[k] || { x, n: 0 }).n++; }
+  const faixaFila = fila.length ? `<div class="sub">Na fila: ${Object.values(grupos).map(({ x, n }) => `${h(x.escritorios?.nome || '')} aguardando ${h(nomePc(x.pc_id) || 'o computador')}${n > 1 ? ` (${n} pedidos)` : ''}`).join(' · ')}</div>` : '';
   const topo = `<div class="topbar">
         <button type="button" class="btn menu-btn" id="menu" aria-label="Abrir menu">☰</button>
         <button type="button" class="busca" id="abrirBusca" title="Buscar em todo o painel (Ctrl K)">${ic('M21 21l-4.3-4.3M11 18a7 7 0 100-14 7 7 0 000 14z')}<span>Buscar empresa, CNPJ, IE, escritório ou tela…</span><kbd>Ctrl K</kbd></button>
@@ -1578,7 +1582,7 @@ async function telaRotina(id) {
       </section>
     </form>
     <section class="card tbl-wrap">
-      <div class="pad" style="padding-bottom:8px;display:flex;gap:10px;align-items:center;flex-wrap:wrap"><h2>Última execução</h2>${ult ? `<span class="pill ${EXE[ult.status][0]}">${EXE[ult.status][1]}</span><span class="sub">${ult.origem === 'manual' ? 'Pedida manualmente' : 'Agendada'} · ${quando(ult.solicitada_em)}</span>${['pendente', 'aguardando_pc', 'rodando'].includes(ult.status) ? '<button type="button" class="btn del" id="parar" style="margin-left:auto">Parar</button>' : ''}` : ''}</div>
+      <div class="pad" style="padding-bottom:8px;display:flex;gap:10px;align-items:center;flex-wrap:wrap"><h2>Última execução</h2>${ult ? `<span class="pill ${EXE[ult.status][0]}">${EXE[ult.status][1]}</span><span class="sub">${ult.origem === 'manual' ? 'Pedida manualmente' : 'Agendada'} · ${quando(ult.solicitada_em)}</span>${['pendente', 'aguardando_pc', 'rodando'].includes(ult.status) ? '<button type="button" class="btn del" id="parar" style="margin-left:auto" title="Para a que está rodando e as que estão na fila deste escritório (Goiás e DF)">Parar tudo deste escritório</button>' : ''}` : ''}</div>
       ${dls.length ? `<table class="tbl"><thead><tr><th>Empresa</th><th>IE</th><th>Tipo</th><th class="c">Notas</th><th>Situação</th><th>Detalhe</th></tr></thead><tbody>
         ${dls.map(d => `<tr><td style="font-weight:600">${h(d.empresas?.razao_social)}</td><td>${h(d.empresas?.ie)}</td><td>${d.tipo === 'entrada' ? 'Entrada' : 'Saída'}</td><td class="c">${d.qtd_notas ?? '—'}</td><td><span class="pill ${ST_DL[d.status][0]}">${ST_DL[d.status][1]}</span></td><td class="sub">${h(d.mensagem || d.arquivo || '')}</td></tr>`).join('')}
       </tbody></table>` : `<div class="empty">${!ult ? 'Nenhuma execução ainda.' : ult.status === 'aguardando_pc' ? `O ${h(nomePc || 'computador escolhido')} pega o pedido em até 1 minuto e baixa em segundo plano. As notas ficam salvas nele.` : 'Aguardando o robô começar.'}</div>`}
@@ -1626,10 +1630,12 @@ async function telaRotina(id) {
   $('#agora').onclick = async () => { await pedirExecucao(id); telaRotina(id); };
   // 3.13.16: parar a execução. A extensão confere a cada 20 s e para sozinha; o que já baixou fica.
   if ($('#parar')) $('#parar').onclick = async () => {
-    if (!(await confirmar('Parar esta execução?', 'O computador para de pedir notas em até 20 segundos. O que já foi baixado continua na pasta.', 'Parar'))) return;
+    if (!(await confirmar('Parar tudo deste escritório?', 'Para a execução que está rodando e as que estão na fila (Goiás e DF). O computador para em até 1 minuto. O que já foi baixado continua na pasta.', 'Parar tudo'))) return;
     try {
-      await q(sb.from('execucoes').update({ status: 'falhou', finalizada_em: new Date().toISOString() }).eq('id', ult.id));
-      await sb.from('downloads').update({ status: 'erro', mensagem: 'Parada pelo painel' }).eq('execucao_id', ult.id).in('status', ['fila', 'processando']);
+      // 1/12/2026: para todas as execuções ativas do escritório, não só a última (a última podia ser um pedido novo na fila).
+      const ativas = await q(sb.from('execucoes').update({ status: 'falhou', finalizada_em: new Date().toISOString() }).eq('escritorio_id', id).in('status', ['pendente', 'aguardando_pc', 'rodando']).select('id'));
+      const ids = (ativas || []).map(x => x.id).concat(ult.id);
+      await sb.from('downloads').update({ status: 'erro', mensagem: 'Parada pelo painel' }).in('execucao_id', ids).in('status', ['fila', 'processando']);
     } catch (e) { alert('Não consegui parar: ' + (e.message || e)); return; }
     limparCache(); telaRotina(id);
   };
