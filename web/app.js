@@ -145,11 +145,11 @@ function carregarMenu(forcar = false) {
         return r;
       }),
       sb.from('execucoes').select('id,escritorio_id,status,pc_id,ie,competencia,solicitada_em,iniciada_em,escritorios(nome)')
-        .in('status', ['rodando', 'aguardando_pc']).gte('solicitada_em', desde).order('solicitada_em', { ascending: false }).limit(6),
+        .in('status', ['pendente', 'rodando', 'aguardando_pc']).gte('solicitada_em', desde).order('solicitada_em', { ascending: false }).limit(10),
     ]);
     // 1/12/2026: um cartão para cada execução rodando (vários computadores ao mesmo tempo).
     const exes = exeR?.data || [];
-    const vivos = await Promise.all(exes.filter(x => x.status === 'rodando').map(async rod => {   // andamento: empresas terminadas / empresas do pedido
+    const vivos = await Promise.all(exes.filter(x => ['rodando', 'pendente'].includes(x.status)).map(async rod => {   // andamento: empresas terminadas / empresas do pedido
       const [dl, tot] = await Promise.all([
         sb.from('downloads').select('empresa_id,status,mensagem,atualizado_em').eq('execucao_id', rod.id).order('atualizado_em').limit(1000),
         rod.ie ? null : sb.from('empresas').select('id', { count: 'exact', head: true }).eq('escritorio_id', rod.escritorio_id).eq('ativa', true).not('ie', 'is', null),

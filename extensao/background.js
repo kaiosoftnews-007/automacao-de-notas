@@ -253,6 +253,8 @@ async function executar(m) {
   // 3.13.18: problema no DF não impede Goiás de começar.
   if (df.length) await solicitarDf(m, df, !go).catch(e => console.warn('solicitarDf:', e.message));
   if (!go && df.length) return true;
+  // 3.13.21: marca "rodando" já ao abrir a Sefaz (o clique em Baixar neste PC criava a execução "pendente" e o painel não mostrava).
+  if (m.execucao_id) api({ metodo: 'PATCH', caminho: `execucoes?id=eq.${m.execucao_id}&status=in.(pendente,aguardando_pc)`, corpo: { status: 'rodando', iniciada_em: new Date().toISOString() } }).catch(() => {});
   await set({ pedido: { escritorio_id: m.escritorio_id, execucao_id: m.execucao_id, ie: m.ie || null, comp: m.comp || null, em: Date.now() } });
   // Abre a Sefaz numa aba em segundo plano: você continua na página em que está.
   if (!m.abriu) {
