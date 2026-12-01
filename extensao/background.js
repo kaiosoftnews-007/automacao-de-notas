@@ -250,7 +250,8 @@ const SEFAZ_INICIO = 'https://portal.sefaz.go.gov.br/portalsefaz-apps/';
 async function executar(m) {
   // 3.13.0: empresas DF (por CNPJ) vão para o Agênci@Net; as de Goiás seguem o caminho de sempre.
   const { go, df } = await separarUf(m).catch(() => ({ go: 1, df: [] }));
-  if (df.length) await solicitarDf(m, df, !go);
+  // 3.13.18: problema no DF não impede Goiás de começar.
+  if (df.length) await solicitarDf(m, df, !go).catch(e => console.warn('solicitarDf:', e.message));
   if (!go && df.length) return true;
   await set({ pedido: { escritorio_id: m.escritorio_id, execucao_id: m.execucao_id, ie: m.ie || null, comp: m.comp || null, em: Date.now() } });
   // Abre a Sefaz numa aba em segundo plano: você continua na página em que está.
@@ -651,7 +652,7 @@ const DF_PAGINA = {
 async function mensagemDf(m, remetente) {
   const tab = remetente.tab;
   if (m.tipo === 'dfMinhaAba') { const { dfAba } = await get('dfAba'); return !!tab && tab.id === dfAba; }
-  if (m.tipo === 'dfItens') { const { df } = await get('df'); return df?.itens || []; }
+  if (m.tipo === 'dfItens') { await descartarParadasDf().catch(() => {}); const { df } = await get('df'); return df?.itens || []; }
   if (m.tipo === 'dfMarcar') {
     const dl = await mudarDf(d => { const i = d.itens.find(x => x.id === m.id); if (i) Object.assign(i, m.patch); return i?.dl; });
     await linhaDf(dl); return true;
@@ -704,8 +705,22 @@ async function mensagemDf(m, remetente) {
 // 3.13.9: só cria o alarme se ainda não existe. Recriar a cada vez que a extensão acorda zerava o relógio e ele nunca tocava.
 // 3.13.14: conferência a cada 10 min (pedido novo pelo painel continua começando na hora).
 chrome.alarms.get('df', a => { if (!a || a.periodInMinutes !== 10) chrome.alarms.create('df', { periodInMinutes: 10 }); });
+// 3.13.18: "Parar" no painel também vale para o DF: os pedidos ainda pendentes dessa execução saem da fila.
+// O painel marca os downloads como erro "Parada pelo painel"; aqui conferimos isso (no máximo 1x por minuto).
+let paradasEm = 0;
+async function descartarParadasDf() {
+  if (Date.now() - paradasEm < 60e3) return; paradasEm = Date.now();
+  const { df } = await get('df');
+  const dls = [...new Set((df?.itens || []).filter(i => PEND_DF.includes(i.estado) && i.dl && !String(i.dl).startsWith('x')).map(i => i.dl))];
+  if (!dls.length) return;
+  const r = await api({ caminho: `downloads?select=id,status,mensagem&id=in.(${dls.join(',')})` }) || [];
+  const parados = new Set(r.filter(x => x.status === 'erro' && /Parada pelo painel/.test(x.mensagem || '')).map(x => x.id));
+  if (parados.size) await mudarDf(d => { d.itens = d.itens.filter(i => !(parados.has(i.dl) && PEND_DF.includes(i.estado))); });
+}
+
 chrome.alarms.onAlarm.addListener(async a => {
   if (a.name !== 'df') return;
+  await descartarParadasDf().catch(() => {});
   const { df } = await get('df');
   if ((df?.itens || []).some(i => PEND_DF.includes(i.estado) || (i.estado === 'baixado' && !i.limpo))) abrirDf(false).catch(() => {});
 });

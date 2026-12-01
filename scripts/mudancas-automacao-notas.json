@@ -1,5 +1,4 @@
 [
-  "Sefaz GO: se a aba da Sefaz for fechada (ou o Chrome reiniciar) com um download pedido, a extensão reabre a aba sozinha em até 3 min, em vez de ficar 1 hora parada com as outras execuções esperando.",
-  "Execução parada no painel não prende mais o computador: o pedido é liberado e a próxima execução começa.",
-  "Aviso de ZIP parado em _organizar não fala mais em \"unidade G:\": diz que o organizador não está rodando neste computador ou a pasta não está acessível."
+  "Escritório com empresas de Goiás e do DF: se o pedido do DF der problema, Goiás começa normalmente (antes podia nem começar).",
+  "\"Parar\" no painel também vale para o DF: os pedidos ainda pendentes dessa execução saem da fila do Agênci@Net em até 1 min."
 ]
