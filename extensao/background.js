@@ -327,6 +327,26 @@ async function ocupado() {
   return false;
 }
 
+// 3.13.17: pedido ou download em andamento sem nenhuma aba da Sefaz-GO aberta (aba fechada, Chrome reiniciado)
+// travava o computador por até 1 h. Agora: se a execução foi parada/encerrada no painel, solta o pedido;
+// se ainda vale, reabre a Sefaz em segundo plano (no máximo uma vez a cada 3 min).
+const ABAS_GO = ['https://portal.sefaz.go.gov.br/*', 'https://www.sefaz.go.gov.br/*', 'https://nfeweb.sefaz.go.gov.br/*'];
+async function reabrirSefaz() {
+  const { pedido, exec, reabriuEm } = await get(['pedido', 'exec', 'reabriuEm']);
+  const temPedido = pedido && Date.now() - (pedido.em || 0) < 60 * 60e3;
+  const rodando = exec?.rodando && Date.now() - (exec.atualizado || 0) < 2 * 3600e3;
+  if (!temPedido && !rodando) return;
+  if (temPedido && pedido.execucao_id) {
+    const [x] = await api({ caminho: `execucoes?select=status&id=eq.${pedido.execucao_id}` }).catch(() => []) || [];
+    if (x && ['falhou', 'concluida', 'com_erros'].includes(x.status)) { await set({ pedido: null }); if (!rodando) return; }
+  }
+  if (Date.now() - Math.max(temPedido ? pedido.em || 0 : 0, reabriuEm || 0) < 3 * 60e3) return;   // dá tempo de a aba abrir
+  if ((await chrome.tabs.query({ url: ABAS_GO })).length) return;
+  await set({ reabriuEm: Date.now() });
+  try { await chrome.tabs.create({ url: SEFAZ_INICIO, active: false }); }
+  catch (_) { await chrome.windows.create({ url: SEFAZ_INICIO, focused: false }); }
+}
+
 let sinalRodando = false;
 async function sinal() {
   if (sinalRodando) return; sinalRodando = true;
@@ -339,6 +359,7 @@ async function sinal() {
       await set({ pc: null, pcExcluido: pc.nome }); chrome.runtime.setUninstallURL(''); return;
     }
     if (!pc.chave) ligarRemocao();
+    await reabrirSefaz().catch(e => console.warn('reabrirSefaz:', e.message));
     if (await ocupado()) return;
     // Rotina automática (semanal ou mensal) dos escritórios que escolheram este computador.
     await api({ metodo: 'POST', caminho: 'rpc/extensao_agendar', corpo: { p_pc: pc.id } }).catch(e => console.warn('agendar:', e.message));
@@ -365,7 +386,7 @@ sinal();
 // (organizador parado, pasta ou unidade G: fora do ar), vira "Erro" com o motivo. Se o arquivo for
 // movido depois, o painel se corrige sozinho para "Concluído".
 const MSG_MOVENDO = 'ZIP baixado. Aguardando o organizador mover para a pasta da empresa...';
-const MSG_PARADO = 'O ZIP foi baixado, mas não chegou na pasta da empresa: o organizador está parado ou a pasta (unidade G:) não está acessível. O arquivo está em Downloads\\Notas Sefaz\\_organizar.';
+const MSG_PARADO = 'O ZIP foi baixado, mas não chegou na pasta da empresa: o organizador não está rodando neste computador ou a pasta de destino não está acessível. O arquivo ficou em Downloads\\Notas Sefaz\\_organizar: rode o INSTALAR-ORGANIZADOR.bat neste computador que ele move sozinho.';
 let filaZips = Promise.resolve();
 function mudarZips(fn) {
   filaZips = filaZips.then(async () => { const { zips } = await get('zips'); const z = zips || {}; try { await fn(z); } finally { await set({ zips: z }); } })

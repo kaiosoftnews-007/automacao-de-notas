@@ -1,4 +1,5 @@
 [
-  "Painel: botão \"Parar\" na Última execução da Rotina automática.",
-  "Sefaz GO: a extensão confere a cada 20 s se a execução foi parada no painel e para sozinha (o que já baixou fica na pasta)."
+  "Sefaz GO: se a aba da Sefaz for fechada (ou o Chrome reiniciar) com um download pedido, a extensão reabre a aba sozinha em até 3 min, em vez de ficar 1 hora parada com as outras execuções esperando.",
+  "Execução parada no painel não prende mais o computador: o pedido é liberado e a próxima execução começa.",
+  "Aviso de ZIP parado em _organizar não fala mais em \"unidade G:\": diz que o organizador não está rodando neste computador ou a pasta não está acessível."
 ]
