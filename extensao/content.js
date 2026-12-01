@@ -410,6 +410,11 @@
     } catch (_) {}
     const { pedido } = await chrome.storage.local.get('pedido');
     for (let i = 0; i < 20 && pedido && !$('#cmpNumIeDest'); i++) await dorme(1000);
+    // 3.13.20: pedido novo do painel vale mais que uma execução antiga que ficou pela metade
+    // (ex.: a de 30/11, competência 10, retomava sozinha e o pedido de hoje era ignorado).
+    const velho = await ler();
+    if (pedido && Date.now() - pedido.em < 60 * 60e3 && $('#cmpNumIeDest') && velho?.rodando && (velho.execucao_id || null) !== (pedido.execucao_id || null))
+      await gravar({ ...velho, rodando: false });
     if (pedido && Date.now() - pedido.em < 60 * 60e3 && $('#cmpNumIeDest') && !(await ler())?.rodando) {
       await chrome.storage.local.set({ login: {}, idas: {} });
       await chrome.storage.local.set({ pedido: null });   // pedido do botão "Baixar" do painel

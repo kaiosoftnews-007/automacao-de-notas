@@ -1,6 +1,6 @@
 {
-  "versao": "3.13.19",
+  "versao": "3.13.20",
   "mudancas": [
-    "Um computador com execução \"rodando\" no painel não pega outro pedido até ela terminar ou ser parada (antes, quando Goiás não começava, ele pegava pedido atrás de pedido)."
+    "Sefaz GO: um pedido novo do painel substitui uma execução antiga que ficou pela metade (antes a antiga retomava sozinha, na competência dela, e o pedido novo era ignorado)."
   ]
 }
