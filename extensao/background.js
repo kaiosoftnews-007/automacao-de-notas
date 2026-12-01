@@ -362,6 +362,11 @@ async function sinal() {
     if (!pc.chave) ligarRemocao();
     await reabrirSefaz().catch(e => console.warn('reabrirSefaz:', e.message));
     if (await ocupado()) return;
+    // 3.13.19: se este PC ainda tem execução "rodando" no painel (das últimas 2 h), não pega outra.
+    // Antes, quando Goiás não chegava a começar, ele pegava pedido atrás de pedido e todos ficavam "rodando".
+    const desde = new Date(Date.now() - 2 * 3600e3).toISOString();
+    const presas = await api({ caminho: `execucoes?select=id&pc_id=eq.${pc.id}&status=eq.rodando&iniciada_em=gte.${desde}&limit=1` }).catch(() => []) || [];
+    if (presas.length) return;
     // Rotina automática (semanal ou mensal) dos escritórios que escolheram este computador.
     await api({ metodo: 'POST', caminho: 'rpc/extensao_agendar', corpo: { p_pc: pc.id } }).catch(e => console.warn('agendar:', e.message));
     const [p] = await api({ metodo: 'POST', caminho: 'rpc/extensao_pegar_pedido', corpo: { p_pc: pc.id } }) || [];

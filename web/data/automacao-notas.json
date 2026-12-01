@@ -1,7 +1,6 @@
 {
-  "versao": "3.13.18",
+  "versao": "3.13.19",
   "mudancas": [
-    "Escritório com empresas de Goiás e do DF: se o pedido do DF der problema, Goiás começa normalmente (antes podia nem começar).",
-    "\"Parar\" no painel também vale para o DF: os pedidos ainda pendentes dessa execução saem da fila do Agênci@Net em até 1 min."
+    "Um computador com execução \"rodando\" no painel não pega outro pedido até ela terminar ou ser parada (antes, quando Goiás não começava, ele pegava pedido atrás de pedido)."
   ]
 }
