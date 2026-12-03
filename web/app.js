@@ -159,8 +159,9 @@ function carregarMenu(forcar = false) {
       for (const d of lista) if (!ehDf(d)) (porEmp[d.empresa_id] = porEmp[d.empresa_id] || []).push(d);
       const feitas = Object.values(porEmp).filter(l => l.every(d => !['fila', 'processando'].includes(d.status))).length;
       const dfFila = new Set(lista.filter(d => ehDf(d) && ['fila', 'processando'].includes(d.status)).map(d => d.empresa_id)).size;
+      const aguardandoOrganizador = lista.filter(d => d.status === 'processando' && /^ZIP baixado\. Aguardando o organizador/i.test(d.mensagem || '')).length;
       const total = rod.ie ? rod.ie.split(',').filter(Boolean).length : (tot?.count || 0);
-      return { exe: rod, feitas, total: Math.max(total, feitas), dfFila, ult: lista.at(-1) || null };
+      return { exe: rod, feitas, total: Math.max(total, feitas), dfFila, aguardandoOrganizador, ult: lista.at(-1) || null };
     }));
     return { alertas: al?.count || 0, pcs: pcsR?.data || [], principal: princR?.data?.versao || null, exes, vivos };
   })();
@@ -201,7 +202,8 @@ async function layout(vez, ativo, conteudo) {
     : [['#/escritorio/' + st.perfil.escritorio_id, 'Meu escritório', 'escritorios'], ['#/entregas', 'Entregas', 'entregas'],
        ['#/alertas', 'Alertas', 'alertas'], ['#/acesso', 'Acesso à Sefaz', 'acesso'], ['#/rotina/' + st.perfil.escritorio_id, 'Rotina automática', 'rotina']];
   st.itensMenu = itens;
-  const estadoPc = p => p.verificacao_desde && pcOnline(p) ? 'verificação' : m.exes.some(x => x.status === 'rodando' && x.pc_id === p.id) ? 'baixando' : pcOnline(p) ? 'livre' : haQuanto(p.ultimo_sinal);
+  const estadoPc = p => !pcOnline(p) ? 'offline' : p.verificacao_desde ? 'verificação' :
+    m.exes.some(x => x.status === 'rodando' && x.pc_id === p.id) ? 'em andamento' : 'livre';
   const lado = `
       <div class="brand"><i>${ICON}</i>Automação de Notas</div>
       <nav class="nav">${itens.map(([href, label, k]) =>
@@ -212,16 +214,27 @@ async function layout(vez, ativo, conteudo) {
         <button type="button" id="sair">Sair</button>
       </div>`;
   const fila = m.exes.filter(x => x.status === 'aguardando_pc');
-  const nomePc = id => pcs.find(p => p.id === id)?.nome;
-  const faixaVivo = (m.vivos || []).map(v => { const parado = v.ult && Date.now() - new Date(v.ult.atualizado_em) > 15 * 60000;
-    return `<div class="card run"><div class="spin"></div><div style="min-width:0">
-        <div class="t">Baixando agora · ${h(v.exe.escritorios?.nome || '')}${nomePc(v.exe.pc_id) ? ' · ' + h(nomePc(v.exe.pc_id)) : ''}${v.exe.competencia ? ' · ' + compNome(v.exe.competencia) : ''}</div>
-        <div class="d">${v.total ? `${v.feitas} de ${v.total} ${v.total === 1 ? 'empresa terminada' : 'empresas terminadas'}` : 'Começando…'}${v.dfFila ? ` · DF: ${v.dfFila} na fila do Agênci@Net` : ''}${v.ult ? ` · última novidade ${haQuanto(v.ult.atualizado_em)}${v.ult.mensagem ? ': ' + h(v.ult.mensagem) : ''}` : ''}${parado ? ' · <b>sem novidade há mais de 15 min: confira o computador</b>' : ''}</div>
+  const pcPorId = id => pcs.find(p => p.id === id);
+  const faixaVivo = (m.vivos || []).map(v => {
+    const pc = pcPorId(v.exe.pc_id);
+    const offline = !!pc && !pcOnline(pc);
+    const semNovidade = v.ult && Date.now() - new Date(v.ult.atualizado_em) > 15 * 60000;
+    const titulo = offline ? 'Computador offline' : v.exe.status === 'pendente' ? 'Aguardando início' :
+      v.aguardandoOrganizador ? 'ZIPs aguardando o Organizador' : 'Execução em andamento';
+    const orientacao = offline ? `Abra o Chrome em ${h(pc.nome)} e confirme que a extensão está ativa.` :
+      semNovidade ? 'Sem novidade há mais de 15 min. Confira o computador.' : '';
+    return `<div class="card run"><div class="spin${offline || v.exe.status === 'pendente' ? ' pausado' : ''}" aria-hidden="true"></div><div style="min-width:0">
+        <div class="t">${titulo} · ${h(v.exe.escritorios?.nome || '')}${pc ? ' · ' + h(pc.nome) : ''}${v.exe.competencia ? ' · ' + compNome(v.exe.competencia) : ''}</div>
+        <div class="d">${v.total ? `${v.feitas} de ${v.total} ${v.total === 1 ? 'empresa terminada' : 'empresas terminadas'}` : 'Aguardando dados da execução'}${v.aguardandoOrganizador ? ` · ${v.aguardandoOrganizador} ${v.aguardandoOrganizador === 1 ? 'download aguarda' : 'downloads aguardam'} o Organizador` : ''}${v.dfFila ? ` · DF: ${v.dfFila} na fila do Agênci@Net` : ''}${v.ult ? ` · última novidade ${haQuanto(v.ult.atualizado_em)}${v.ult.mensagem ? ': ' + h(v.ult.mensagem) : ''}` : ''}</div>
+        ${orientacao ? `<div class="d"><b>${orientacao}</b></div>` : ''}
         <div class="pb"><span style="width:${v.total ? Math.round(v.feitas / v.total * 100) : 3}%"></span></div></div>
-        <a class="btn s lk" href="#/rotina/${v.exe.escritorio_id}">Ver detalhes</a></div>`; }).join('');
+        <a class="btn s lk" href="#/rotina/${v.exe.escritorio_id}?execucao=${encodeURIComponent(v.exe.id)}">Ver detalhes</a></div>`; }).join('');
   const grupos = {};
   for (const x of fila) { const k = x.escritorio_id + '|' + x.pc_id; (grupos[k] = grupos[k] || { x, n: 0 }).n++; }
-  const faixaFila = fila.length ? `<div class="sub">Na fila: ${Object.values(grupos).map(({ x, n }) => `${h(x.escritorios?.nome || '')} aguardando ${h(nomePc(x.pc_id) || 'o computador')}${n > 1 ? ` (${n} pedidos)` : ''}`).join(' · ')}</div>` : '';
+  const faixaFila = fila.length ? `<div class="sub">Na fila: ${Object.values(grupos).map(({ x, n }) => {
+    const pc = pcPorId(x.pc_id);
+    return `${h(x.escritorios?.nome || '')} aguardando ${h(pc?.nome || 'o computador')}${pc && !pcOnline(pc) ? ' (offline)' : ''}${n > 1 ? ` (${n} pedidos)` : ''}`;
+  }).join(' · ')}</div>` : '';
   const topo = `<div class="topbar">
         <button type="button" class="btn menu-btn" id="menu" aria-label="Abrir menu">☰</button>
         <button type="button" class="busca" id="abrirBusca" title="Buscar em todo o painel (Ctrl K)">${ic('M21 21l-4.3-4.3M11 18a7 7 0 100-14 7 7 0 000 14z')}<span>Buscar empresa, CNPJ, IE, escritório ou tela…</span><kbd>Ctrl K</kbd></button>
@@ -1460,6 +1473,11 @@ async function telaAtualizacoes() {
       </div>
       ${esteAtras && cmpVer(minhaExt, '3.11.3') >= 0 ? '<button type="button" class="btn p" style="padding:0 18px" id="atualizar-este">Atualizar este computador</button>' : ''}
     </div>` : ''}
+    <section class="card pad" style="display:flex;align-items:center;gap:20px;flex-wrap:wrap">
+      <div style="width:52px;height:52px;border-radius:10px;background:#E8EDF4;display:flex;align-items:center;justify-content:center"><svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="#1F3864" stroke-width="2" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg></div>
+      <div style="flex:1;min-width:260px"><h2>Organizador de pastas</h2><div class="sub" style="margin-top:4px">Move os ZIPs da pasta Downloads para a pasta de cada empresa. Instale em cada computador que baixa notas: extraia e rode <b>INSTALAR-ORGANIZADOR.bat</b>. Para a correção da SEFAZ-DF, instale o Organizador atualizado antes de atualizar a extensão no mesmo computador.</div></div>
+      <button type="button" class="btn o" style="padding:0 18px" id="baixar-org">Baixar organizador (.zip)</button>
+    </section>
     <div class="cols">
       <section class="card tbl-wrap"><div class="pad" style="padding-bottom:8px"><h2>Computadores com a extensão</h2><div class="sub" style="margin-top:4px">Versão que cada computador informou no último sinal. Ao remover a extensão do Chrome (3.8.1 ou mais nova), ele sai daqui sozinho.</div></div>
         ${pcs.length ? `<table class="tbl"><thead><tr><th>Computador</th><th>Situação</th><th>Último sinal</th><th>Versão</th><th class="c">Atualizada?</th><th></th></tr></thead><tbody>
@@ -1477,11 +1495,6 @@ async function telaAtualizacoes() {
           <li><b>Atualizar (3.11.3 ou mais nova):</b> botão <b>Atualizar este computador</b> nesta tela (ou <b>Atualizar a extensão</b> no ícone dela). Na primeira vez, escolha a pasta da extensão; nas próximas é só clicar em <b>Atualizar agora</b>. Versões antigas: substitua os arquivos da pasta e clique em <b>recarregar</b> (↻).</li>
           <li>No ícone da extensão, dê um nome ao computador (ex.: PC-CASA).</li></ol></section>
     </div>
-    <section class="card pad" style="display:flex;align-items:center;gap:20px;flex-wrap:wrap">
-      <div style="width:52px;height:52px;border-radius:10px;background:#E8EDF4;display:flex;align-items:center;justify-content:center"><svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="#1F3864" stroke-width="2" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg></div>
-      <div style="flex:1;min-width:260px"><h2>Organizador de pastas</h2><div class="sub" style="margin-top:4px">Move os ZIPs da pasta Downloads para a pasta de cada empresa. Instale em cada computador que baixa notas: extraia e rode <b>INSTALAR-ORGANIZADOR.bat</b>. Não precisa baixar de novo quando a extensão atualizar.</div></div>
-      <button type="button" class="btn o" style="padding:0 18px" id="baixar-org">Baixar organizador (.zip)</button>
-    </section>
     <section class="card tbl-wrap"><div class="pad" style="padding-bottom:8px"><h2>Histórico de versões</h2><div class="sub" style="margin-top:4px">A versão principal não pode ser excluída; torne outra principal antes.</div></div>
       <table class="tbl"><thead><tr><th>Versão</th><th>Data</th><th>O que mudou</th><th></th></tr></thead><tbody>
       ${vers.map(v => `<tr><td style="font-weight:600">${h(v.versao)}${v.principal ? ' <span class="pill ok">Principal</span>' : ''}</td><td>${dataBr(v.publicada_em)}</td><td>${h(v.descricao || '')}</td>
@@ -1542,20 +1555,23 @@ async function telaRemovida(params) {
 }
 
 // ---------- rotina ----------
-async function telaRotina(id) {
+async function telaRotina(id, execucaoId = null) {
   const vez = ++st.vez;
+  const execucoes = sb.from('execucoes').select('*').eq('escritorio_id', id);
   const [es, rot, exes, pcs] = await Promise.all([
     q(sb.from('escritorios').select('id,nome,pc_padrao').eq('id', id).maybeSingle()),
     q(sb.from('rotinas').select('*').eq('escritorio_id', id).maybeSingle()),
-    q(sb.from('execucoes').select('*').eq('escritorio_id', id).order('solicitada_em', { ascending: false }).limit(1)),
+    q(execucaoId ? execucoes.eq('id', execucaoId) : execucoes.order('solicitada_em', { ascending: false }).limit(1)),
     carregarPcs(),
   ]);
   if (!es) return naoEncontrado('Escritório não encontrado', 'Abra a rotina pela página do escritório.');
   const r = rot || { frequencia: 'semanal', dia_mes: 1, dias_semana: [1, 2, 3, 4, 5], horario: '06:00', periodo: 'mes_anterior', pasta_destino: 'C:\\Notas', tentativas: 3, avisar_email: true, resumo_diario: true, avisar_whatsapp: false, ativa: true };
   const ult = exes[0];
   const dls = ult ? await todos(() => sb.from('downloads').select('*, empresas(razao_social,ie)').eq('execucao_id', ult.id).order('empresa_id').order('id')) : [];
-  const nomePc = pcs.find(p => p.id === ult?.pc_id)?.nome;
-  const EXE = { pendente: ['pe', 'Aguardando robô'], aguardando_pc: ['pe', 'Aguardando o ' + (nomePc || 'computador escolhido')], rodando: ['pe', nomePc ? 'Rodando no ' + nomePc : 'Rodando'], concluida: ['ok', 'Concluída'], com_erros: ['pe', 'Concluída com erros'], falhou: ['er', 'Falhou'] };
+  const pc = pcs.find(p => p.id === ult?.pc_id);
+  const nomePc = pc?.nome;
+  const offline = !!pc && !pcOnline(pc);
+  const EXE = { pendente: ['pe', 'Aguardando início'], aguardando_pc: ['pe', 'Aguardando o ' + (nomePc || 'computador escolhido')], rodando: ['pe', offline ? nomePc + ' offline' : nomePc ? 'Em andamento no ' + nomePc : 'Em andamento'], concluida: ['ok', 'Concluída'], com_erros: ['pe', 'Concluída com erros'], falhou: ['er', 'Falhou'] };
   await layout(vez, 'rotina', `
     <div class="top"><div><div class="sub"><a href="#/escritorio/${id}">${h(es.nome)}</a></div><h1>Rotina automática</h1></div><div class="filters">${seletorPc(es, pcs)}</div></div>
     <form id="f" class="cols" style="grid-template-columns:1fr 1fr">
@@ -1582,10 +1598,10 @@ async function telaRotina(id) {
       </section>
     </form>
     <section class="card tbl-wrap">
-      <div class="pad" style="padding-bottom:8px;display:flex;gap:10px;align-items:center;flex-wrap:wrap"><h2>Última execução</h2>${ult ? `<span class="pill ${EXE[ult.status][0]}">${EXE[ult.status][1]}</span><span class="sub">${ult.origem === 'manual' ? 'Pedida manualmente' : 'Agendada'} · ${quando(ult.solicitada_em)}</span>${['pendente', 'aguardando_pc', 'rodando'].includes(ult.status) ? '<button type="button" class="btn del" id="parar" style="margin-left:auto" title="Para a que está rodando e as que estão na fila deste escritório (Goiás e DF)">Parar tudo deste escritório</button>' : ''}` : ''}</div>
+      <div class="pad" style="padding-bottom:8px;display:flex;gap:10px;align-items:center;flex-wrap:wrap"><h2>${execucaoId ? 'Detalhes da execução' : 'Última execução'}</h2>${ult ? `<span class="pill ${EXE[ult.status][0]}">${h(EXE[ult.status][1])}</span><span class="sub">${ult.origem === 'manual' ? 'Pedida manualmente' : 'Agendada'} · ${quando(ult.solicitada_em)}${ult.competencia ? ' · ' + compNome(ult.competencia) : ''}</span>${['pendente', 'aguardando_pc', 'rodando'].includes(ult.status) ? '<button type="button" class="btn del" id="parar" style="margin-left:auto" title="Para a que está rodando e as que estão na fila deste escritório (Goiás e DF)">Parar tudo deste escritório</button>' : ''}` : ''}</div>
       ${dls.length ? `<table class="tbl"><thead><tr><th>Empresa</th><th>IE</th><th>Tipo</th><th class="c">Notas</th><th>Situação</th><th>Detalhe</th></tr></thead><tbody>
         ${dls.map(d => `<tr><td style="font-weight:600">${h(d.empresas?.razao_social)}</td><td>${h(d.empresas?.ie)}</td><td>${d.tipo === 'entrada' ? 'Entrada' : 'Saída'}</td><td class="c">${d.qtd_notas ?? '—'}</td><td><span class="pill ${ST_DL[d.status][0]}">${ST_DL[d.status][1]}</span></td><td class="sub">${h(d.mensagem || d.arquivo || '')}</td></tr>`).join('')}
-      </tbody></table>` : `<div class="empty">${!ult ? 'Nenhuma execução ainda.' : ult.status === 'aguardando_pc' ? `O ${h(nomePc || 'computador escolhido')} pega o pedido em até 1 minuto e baixa em segundo plano. As notas ficam salvas nele.` : 'Aguardando o robô começar.'}</div>`}
+      </tbody></table>` : `<div class="empty">${!ult ? (execucaoId ? 'Execução não encontrada neste escritório.' : 'Nenhuma execução ainda.') : offline && ['aguardando_pc', 'rodando'].includes(ult.status) ? `Abra o Chrome em ${h(nomePc)} e confirme que a extensão está ativa.` : ult.status === 'aguardando_pc' ? `O ${h(nomePc || 'computador escolhido')} pega o pedido em até 1 minuto e baixa em segundo plano. As notas ficam salvas nele.` : 'Aguardando o robô começar.'}</div>`}
     </section>`);
   // Frequência (toda semana / uma vez por mês) e o quadro "Próxima execução"
   let freq = r.frequencia || 'semanal';
@@ -1634,10 +1650,10 @@ async function telaRotina(id) {
     try {
       // 1/12/2026: para todas as execuções ativas do escritório, não só a última (a última podia ser um pedido novo na fila).
       const ativas = await q(sb.from('execucoes').update({ status: 'falhou', finalizada_em: new Date().toISOString() }).eq('escritorio_id', id).in('status', ['pendente', 'aguardando_pc', 'rodando']).select('id'));
-      const ids = (ativas || []).map(x => x.id).concat(ult.id);
-      await sb.from('downloads').update({ status: 'erro', mensagem: 'Parada pelo painel' }).in('execucao_id', ids).in('status', ['fila', 'processando']);
+      const ids = (ativas || []).map(x => x.id);
+      if (ids.length) await sb.from('downloads').update({ status: 'erro', mensagem: 'Parada pelo painel' }).in('execucao_id', ids).in('status', ['fila', 'processando']);
     } catch (e) { alert('Não consegui parar: ' + (e.message || e)); return; }
-    limparCache(); telaRotina(id);
+    limparCache(); telaRotina(id, execucaoId);
   };
   $('#f').onsubmit = async e => {
     e.preventDefault();
@@ -1690,7 +1706,7 @@ async function rota() {
     if (p[0] === 'alertas') return await telaAlertas();
     if (p[0] === 'acesso') return await telaAcesso(params);
     if (p[0] === 'atualizacoes') return await telaAtualizacoes();
-    if (p[0] === 'rotina' && p[1]) return await telaRotina(p[1]);
+    if (p[0] === 'rotina' && p[1]) return await telaRotina(p[1], params.get('execucao'));
     go('#/');
   } catch (e) {
     if (e === CANCELADA) return;
