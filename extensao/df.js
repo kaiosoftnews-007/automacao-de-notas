@@ -138,7 +138,12 @@
         continue;
       }
       if (!(await pag('verificar', p.hash).catch(() => null))?.ok) continue;
-      await bg({ tipo: 'dfBaixar', id: it.id, hash: p.hash });
+      try {
+        await bg({ tipo: 'dfBaixar', id: it.id, hash: p.hash });
+      } catch (er) {
+        await bg({ tipo: 'dfMarcar', id: it.id, patch: { msg: er.message } }).catch(() => {});
+        continue;
+      }
       await dorme(4000);
       // 3.13.8: conta os XMLs do pacote (o DF não informa a quantidade) para o painel mostrar entrada/saída.
       const c = await pag('contar', p.hash).catch(() => null);

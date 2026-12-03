@@ -134,7 +134,7 @@ chrome.runtime.onMessage.addListener((m, remetente, responder) => {
       return r?.result;
     }
     if (m.tipo === 'gravarDestino') {
-      await chrome.downloads.download({ url: 'data:text/plain;charset=utf-8,' + encodeURIComponent(m.texto), filename: m.nome, conflictAction: 'overwrite', saveAs: false });
+      await gravarDestino(m.nome, m.texto);
       return true;
     }
     if (m.tipo === 'clicar') {
@@ -200,6 +200,26 @@ chrome.downloads.onDeterminingFilename.addListener((item, sugerir) => {
   });
   return true;
 });
+
+async function gravarDestino(nome, texto) {
+  const id = await chrome.downloads.download({
+    url: 'data:text/plain;charset=utf-8,' + encodeURIComponent(texto),
+    filename: nome, conflictAction: 'overwrite', saveAs: false,
+  });
+  const conferir = async () => {
+    const [item] = await chrome.downloads.search({ id });
+    if (item?.state === 'complete' && item.filename.replace(/\\/g, '/').endsWith('/' + nome)) return true;
+    if (!item || item.state !== 'in_progress') throw new Error('O Chrome não salvou a guia de destino na pasta do Organizador.');
+    return false;
+  };
+  const limite = Date.now() + 10000;
+  while (Date.now() < limite) {
+    if (await conferir()) return;
+    await new Promise(r => setTimeout(r, 250));
+  }
+  await chrome.downloads.cancel(id).catch(() => {});
+  throw new Error('O Chrome não terminou de salvar a guia de destino a tempo.');
+}
 
 // ---- Aviso de verificação: notificação do Windows + "!" vermelho no ícone + faixa vermelha nas abas do painel.
 // Nada disso muda a aba em que você está; só leva para a Sefaz se você clicar.
@@ -568,13 +588,13 @@ async function baixarDf(id, hash) {
   const mmaaaa = it.comp.slice(5, 7) + it.comp.slice(0, 4);
   const tipoNome = it.tipo === 'entrada' ? 'Entrada' : 'Saida';
   const nomeArq = `NOTAS\\${mmaaaa}\\${tipoNome}_${it.mod}_${mmaaaa}.zip`;
-  const guia = JSON.stringify({ m: it.mae, c: it.codigo, n: it.nome, a: nomeArq });
-  const b64 = btoa(unescape(encodeURIComponent(guia))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  const filename = `Notas Sefaz/_organizar/${it.cnpj}_${it.tipo}${it.mod}_${mmaaaa}_${crypto.randomUUID()}.zip`;
+  const guia = [`mae=${it.mae}`, `codigo=${it.codigo || ''}`, `nome=${it.nome}`, `arquivo=${nomeArq}`].join('\r\n');
+  await gravarDestino(filename + '.destino.txt', guia);
   const limpoN = t => String(t).replace(/[\\/:*?"<>|]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 80);
   await mudarZips(z => { z[id] = { em: Date.now() }; });
   await marcarDl(id, { status: 'processando', arquivo: `${it.mae}\\${limpoN(it.codigo ? `${it.codigo} - ${it.nome}` : it.nome)}\\${nomeArq}`, mensagem: 'Baixando o ZIP do DF...' }).catch(() => {});
   const url = `${DF_BASE}/DEC/BaixaPacoteConcluidoDEC?HashId=${encodeURIComponent(hash)}`;
-  const filename = `Notas Sefaz/_organizar/${it.cnpj}_${it.tipo}${it.mod}_${mmaaaa}__${b64}.zip`;
   nomesDf.set(url, filename); setTimeout(() => nomesDf.delete(url), 10 * 60e3);
   const dId = await chrome.downloads.download({ url, filename, conflictAction: 'uniquify', saveAs: false });
   await mudarZips(z => { if (z[id]) z[id].id = dId; });

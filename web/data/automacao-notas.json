@@ -1,6 +1,6 @@
 {
-  "versao": "3.13.21",
+  "versao": "3.13.22",
   "mudancas": [
-    "Execução pedida pelo botão Baixar no próprio computador aparece no topo do painel como \"Baixando agora\" (antes ficava \"pendente\" e não aparecia)."
+    "SEFAZ-DF: os ZIPs usam nomes curtos e levam o caminho completo em uma guia separada, evitando que o destino seja cortado. Atualize também o Organizador em Atualizações para recuperar os ZIPs antigos compatíveis."
   ]
 }

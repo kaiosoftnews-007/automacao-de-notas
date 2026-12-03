@@ -6,7 +6,7 @@ set "INICIO=%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup"
 if not exist "%DEST%" mkdir "%DEST%"
 
 rem Para o organizador que estiver rodando (versao antiga ou nova)
-powershell -NoProfile -Command "Get-CimInstance Win32_Process -Filter \"Name='powershell.exe'\" | Where-Object { $_.CommandLine -like '*organizar.ps1*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }" >nul 2>&1
+powershell -NoProfile -Command "Get-CimInstance Win32_Process -Filter \"Name='powershell.exe'\" | Where-Object { $_.ProcessId -ne $PID -and $_.CommandLine -like '*organizar.ps1*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }" >nul 2>&1
 
 rem Remove o jeito antigo de iniciar (arquivo .vbs), que o Windows Defender estranhava
 if exist "%INICIO%\AutomacaoNotas-organizador.vbs" del /q "%INICIO%\AutomacaoNotas-organizador.vbs"

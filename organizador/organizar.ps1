@@ -46,14 +46,45 @@ function PastaDaEmpresa($g) {
   return (Join-Path $mae (Limpo $novo))
 }
 
+function LerBase64Url($texto) {
+  $b = $texto.Replace('-', '+').Replace('_', '/')
+  while ($b.Length % 4) { $b += '=' }
+  return [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($b))
+}
+
+function RecuperarGuiaDf($prefixo, $b64) {
+  if ($prefixo -notmatch '^\d{14}_(entrada|saida)(NFE|NFCE)_((?:0[1-9]|1[0-2])\d{4})$') { return $null }
+  $tipo = if ($Matches[1] -eq 'entrada') { 'Entrada' } else { 'Saida' }
+  $modelo = $Matches[2]
+  $mes = $Matches[3]
+  # Só os blocos inteiros permitem ler o início do JSON, mesmo com o nome cortado.
+  $tamanho = $b64.Length - ($b64.Length % 4)
+  $parcial = LerBase64Url ($b64.Substring(0, $tamanho))
+  $inicioArquivo = $parcial.IndexOf(',"a":"', [StringComparison]::Ordinal)
+  if ($inicioArquivo -lt 0) { return $null }
+
+  $arquivo = 'NOTAS\{0}\{1}_{2}_{0}.zip' -f $mes, $tipo, $modelo
+  $cabecalho = $parcial.Substring(0, $inicioArquivo)
+  $completo = $cabecalho + ',"a":"' + $arquivo.Replace('\', '\\') + '"}'
+  $esperado = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($completo)).TrimEnd('=').Replace('+', '-').Replace('/', '_')
+  if ($esperado.Length -le $b64.Length -or -not $esperado.StartsWith($b64, [StringComparison]::Ordinal)) { return $null }
+
+  $j = $completo | ConvertFrom-Json -ErrorAction Stop
+  if (-not $j.m -or -not $j.n -or $j.m -notmatch '^(?:[A-Za-z]:\\|\\\\[^\\]+\\[^\\]+)') { return $null }
+  return $j
+}
+
 function GuiaDoNome($arquivo) {
   # Nome: <ie>_<tipo>_<mmaaaa>__<destino em base64url>.zip
   $i = $arquivo.IndexOf('__')   # o prefixo (ie_tipo_mês) não tem '__'; o base64 pode ter
   if ($i -lt 0) { return $null }
   $b = $arquivo.Substring($i + 2) -replace '\.zip$', '' -replace '\s*\(\d+\)$', ''
-  $b = $b.Replace('-', '+').Replace('_', '/')
-  while ($b.Length % 4) { $b += '=' }
-  $j = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($b)) | ConvertFrom-Json
+  try {
+    $j = LerBase64Url $b | ConvertFrom-Json -ErrorAction Stop
+  } catch {
+    $j = RecuperarGuiaDf ($arquivo.Substring(0, $i)) $b
+    if (-not $j) { throw }
+  }
   return @{ pasta = $j.p; mae = $j.m; codigo = [string]$j.c; nome = $j.n; arquivo = $j.a }
 }
 
@@ -149,14 +180,14 @@ while ($true) {
         $g = GuiaDoNome $zip.Name
         if (-not $g -or -not $g.arquivo) { continue }
         $destino = Join-Path (PastaDaEmpresa $g) $g.arquivo
-        New-Item -ItemType Directory -Force -Path (Split-Path -Parent $destino) | Out-Null
-        Move-Item -LiteralPath $zip.FullName -Destination $destino -Force
+        New-Item -ItemType Directory -Force -Path (Split-Path -Parent $destino) -ErrorAction Stop | Out-Null
+        Move-Item -LiteralPath $zip.FullName -Destination $destino -Force -ErrorAction Stop
         Anotar "OK  $destino"
       } catch {
         Anotar "ERRO $($zip.Name) -> $($_.Exception.Message)"
       }
     }
-    # Formato antigo: guia em arquivo .destino.txt ao lado
+    # ZIP com guia em arquivo .destino.txt ao lado (DF e versões antigas).
     foreach ($guia in Get-ChildItem -LiteralPath $base -Filter '*.destino.txt' -File) {
       $zip = $guia.FullName -replace '\.destino\.txt$', ''
       if (-not (Test-Path -LiteralPath $zip) -or (Test-Path -LiteralPath "$zip.crdownload")) { continue }
@@ -168,10 +199,10 @@ while ($true) {
         }
         if (-not $g.arquivo) { throw 'guia sem o campo arquivo' }
         $destino = Join-Path (PastaDaEmpresa $g) $g.arquivo
-        New-Item -ItemType Directory -Force -Path (Split-Path -Parent $destino) | Out-Null
-        Move-Item -LiteralPath $zip -Destination $destino -Force
-        Remove-Item -LiteralPath $guia.FullName -Force
+        New-Item -ItemType Directory -Force -Path (Split-Path -Parent $destino) -ErrorAction Stop | Out-Null
+        Move-Item -LiteralPath $zip -Destination $destino -Force -ErrorAction Stop
         Anotar "OK  $destino"
+        Remove-Item -LiteralPath $guia.FullName -Force
       } catch {
         Anotar "ERRO $zip -> $($_.Exception.Message)"
       }
