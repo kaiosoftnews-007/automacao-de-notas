@@ -1,6 +1,6 @@
 // Portal Nacional (NFS-e): notas de serviço tomadas e prestadas. A busca roda na função do Supabase (supabase/functions/nacional).
-import { NACIONAL_URL } from './config.js?v=202612291700';
-import { resumir, relatorioHtml, gerarPdf, zipar } from './relatorio-nfse.js?v=202612291700';
+import { NACIONAL_URL } from './config.js?v=202612291800';
+import { resumir, relatorioHtml, gerarPdf, zipar } from './relatorio-nfse.js?v=202612291800';
 
 const SIT = {   // situação: [cor do selo, texto, cor da bolinha]
   importadas: ['ok', 'Com notas', 'g'], sem_movimento: ['sm', 'Sem movimento', 'z'], nao_consultada: ['na', 'Não consultada', 'z'],
@@ -245,14 +245,70 @@ export function criarTelaNacional(f) {
     };
   }
 
+  // ---- Google Drive ----
+  const mesPasta = c => c.slice(5, 7) + c.slice(0, 4);
+  const mesAnterior = () => { const d = new Date(); d.setDate(1); d.setMonth(d.getMonth() - 1); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`; };
+  const situacaoDrive = d => d.erro ? `<div class="msg err">${h(d.erro)}${d.pendentes && !d.reconectar ? ' O painel tenta de novo sozinho.' : ''}</div>`
+    : d.pendentes ? `<div class="proxima">Enviando: ${plural(d.pendentes, 'empresa na fila', 'empresas na fila')}.</div>`
+    : d.ultimo_envio ? `<div class="msg ok">Último envio: ${quando(d.ultimo_envio)} · nada pendente</div>` : '<div class="sub">Nada enviado ainda.</div>';
+  function cartaoDrive(d) {
+    const topo = selo => `<div style="display:flex;align-items:center;gap:10px"><h2 style="margin-right:auto">Salvar no Google Drive</h2>${selo}</div>`;
+    const caixa = c => `<section class="card pad" id="cdrive" style="display:flex;flex-direction:column;gap:14px">${c}</section>`;
+    if (!d) return caixa(`${topo('')}<div class="sub">Não foi possível ler a situação do Drive. Atualize a página.</div>`);
+    const cred = d.admin ? `<button type="button" class="btn s" id="dcred">${d.credencial ? 'Trocar credencial do Google' : 'Cadastrar credencial do Google'}</button>` : '';
+    if (!d.credencial) return caixa(`${topo('<span class="pill na">Não configurado</span>')}<div class="sub">Salva os ZIPs direto na pasta de cada empresa, sem computador ligado.${d.admin ? ' Primeiro cadastre a credencial do Google. É uma vez só, para todos os escritórios.' : ' Peça ao administrador para liberar.'}</div>${cred ? `<div>${cred}</div>` : ''}`);
+    if (!d.conectado) return caixa(`${topo('<span class="pill pe">Não conectado</span>')}<div class="sub">Conecte a conta Google onde ficam as pastas das empresas. O painel precisa de acesso ao Drive dessa conta para achar as pastas que já existem.</div><div style="display:flex;gap:10px;flex-wrap:wrap"><button type="button" class="btn p" id="dcon">Conectar conta Google</button>${cred}</div>`);
+    return caixa(`${topo(`<span class="pill ${d.reconectar ? 'er' : 'ok'}">${d.reconectar ? 'Desconectado' : 'Conectado'}</span>`)}<div class="sub">${h(d.email || 'Conta conectada')} · <a href="#" id="dcon">${d.reconectar ? 'Conectar de novo' : 'Trocar conta'}</a> · <a href="#" id="dsai">Desconectar</a></div>
+      <form id="fdr" style="display:flex;flex-direction:column;gap:14px"><label class="chk"><input type="checkbox" name="ativo" ${d.ativo ? 'checked' : ''}>Salvar sozinho quando a busca terminar</label>
+        <label class="f">Pasta mãe no Drive<input name="pasta" value="${h(d.pasta)}" placeholder="CLIENTES / NILZA" autocomplete="off"><span class="sub" style="font-weight:400">Empresa com pasta do Meu Drive no cadastro usa a do cadastro.</span></label>
+        <div class="proxima" id="dex"></div><div class="sub">Usa as pastas que já existem e só cria a que faltar. Não apaga nem substitui os arquivos da Sefaz.</div>
+        <div id="dsit">${situacaoDrive(d)}</div>
+        <div style="display:flex;gap:10px;flex-wrap:wrap"><button class="btn p">Salvar</button><button type="button" class="btn" id="denv" ${d.reconectar ? 'disabled' : ''} title="Envia as notas da competência escolhida no topo">Enviar ${compNome(st.comp)} agora</button>${cred}</div></form>`);
+  }
+  function credencialGoogle(d) {
+    const j = janela('Credencial do Google', `<form id="fcr" style="display:flex;flex-direction:column;gap:14px"><div class="sub">No Google Cloud, crie um cliente OAuth do tipo "Aplicativo da Web" e coloque este endereço em "URIs de redirecionamento autorizados":</div>
+      <div class="mono" style="overflow-wrap:anywhere">${h(d.retorno)}</div><div><button type="button" class="btn s" id="cop">Copiar endereço</button></div>
+      <label class="f">ID do cliente<input name="id" required autocomplete="off" value="${h(d.client_id || '')}" placeholder="....apps.googleusercontent.com"></label><label class="f">Chave secreta do cliente<input type="password" name="segredo" required autocomplete="off"></label>
+      <div class="msg err" id="ecr" hidden></div><div style="display:flex;gap:10px;justify-content:flex-end"><button type="button" class="btn" id="ccr">Cancelar</button><button class="btn p">Salvar</button></div></form>`, 540);
+    j.querySelector('#cop').onclick = () => navigator.clipboard.writeText(d.retorno).then(() => toast('Endereço copiado.'), () => toast('Não deu para copiar. Selecione o texto e copie.'));
+    j.querySelector('#ccr').onclick = () => j.remove();
+    j.querySelector('#fcr').onsubmit = async ev => {
+      ev.preventDefault(); const fm = ev.target, bt = fm.querySelector('.btn.p'); bt.disabled = true;
+      try { await chamar('drivecredencial', { client_id: fm.elements.id.value, client_secret: fm.segredo.value }); j.remove(); toast('Credencial salva.'); await st.nacional(); }
+      catch (e) { const x = j.querySelector('#ecr'); x.textContent = e.message; x.hidden = false; bt.disabled = false; }
+    };
+  }
+  function ligarDrive(d, exemplo, vez) {
+    if (!d) return;
+    if ($('#dcred')) $('#dcred').onclick = () => credencialGoogle(d);
+    if ($('#dcon')) $('#dcon').onclick = async ev => { ev.preventDefault(); try { location.href = (await chamar('driveconectar')).url; } catch (e) { toast(e.message); } };
+    if ($('#dsai')) $('#dsai').onclick = async ev => { ev.preventDefault(); const bt = ev.currentTarget; if (await confirmar('Desconectar o Google Drive?', 'O painel para de salvar no Drive deste escritório. Os arquivos que já estão lá continuam.', 'Desconectar')) agir(bt, 'drivedesconectar', {}, 'Google Drive desconectado.'); };
+    const fm = $('#fdr'); if (!fm) return;
+    const pintar = () => {
+      const m = mesPasta(mesAnterior()), mae = (doCadastro(exemplo) || fm.pasta.value).replace(/^[A-Za-z]:[\\/]+/, '').replace(/^\s*Meu Drive\s*[\\/]*/i, '').split(/[\\/]+/).map(x => x.trim()).filter(Boolean);
+      $('#dex').innerHTML = `<b>Vai ficar assim:</b><br>${h(['Meu Drive', ...(mae.length ? mae : ['(pasta mãe)']), exemplo ? `${exemplo.codigo ? exemplo.codigo + ' - ' : ''}${exemplo.nome}` : '(empresa)', 'NOTAS', m].join(' / '))}<br><b>Tomadas_${m}.zip · Prestadas_${m}.zip · Cancelamentos_${m}.zip</b>`;
+    };
+    fm.pasta.oninput = pintar; pintar();
+    fm.onsubmit = ev => { ev.preventDefault(); agir(fm.querySelector('.btn.p'), 'drivesalvar', { ativo: fm.ativo.checked, pasta: fm.pasta.value }, 'Google Drive salvo.'); };
+    $('#denv').onclick = ev => agir(ev.currentTarget, 'driveenviar', { competencia: comp() }, x => x.novos ? `${plural(x.novos, 'empresa entrou', 'empresas entraram')} na fila do Drive.` : `Nenhuma nota de ${compNome(st.comp)} para enviar.`);
+    // Enquanto há envio pendente, atualiza só a linha de situação (não mexe no que está sendo digitado).
+    const acompanhar = async () => {
+      if (vez !== st.vez || !$('#dsit')) return;
+      try { const x = await chamar('drive'); if (vez !== st.vez || !$('#dsit')) return; $('#dsit').innerHTML = situacaoDrive(x); if (!x.pendentes || x.reconectar) return; } catch (_) { /* tenta na próxima */ }
+      setTimeout(acompanhar, 6000);
+    };
+    if (d.pendentes && !d.reconectar) setTimeout(acompanhar, 4000);
+  }
+  const doCadastro = e => /^[A-Za-z]:[\\/]+(Meu Drive|My Drive)([\\/]|$)/i.test(e?.pasta || '') ? e.pasta : '';
+
   return async function telaNacional(esc, aba) {
     const vez = ++st.vez;
     st.nacional = () => telaNacional(esc, aba);
     const escs = await q(sb.from('escritorios').select('id,nome').order('nome'));
     if (esc !== u.esc) { u.esc = esc; u.sel.clear(); u.busca = ''; u.chip = 'todas'; rel = novoRel(); }
     const nomeEsc = escs.find(e => e.id === esc)?.nome || '';
-    let p = null, erro = null;
-    if (esc && aba !== 'relatorio') try { p = await chamar('painel', { competencia: comp() }); } catch (e) { erro = e; }
+    let p = null, erro = null, drv = null;
+    if (esc && aba !== 'relatorio') try { [p, drv] = await Promise.all([chamar('painel', { competencia: comp() }), aba === 'config' ? chamar('drive').catch(() => null) : null]); } catch (e) { erro = e; }
     if (vez !== st.vez) return;
 
     const topo = (acoes = '') => `${topoImportacao(escs, esc, 'portal', acoes)}
@@ -284,7 +340,7 @@ export function criarTelaNacional(f) {
             <section class="card pad" style="display:flex;flex-direction:column;gap:14px"><h2>Empresas</h2><div class="sub">${ativas} de ${E.length} habilitadas. Entram todas as que têm CNPJ, inclusive as de serviço sem IE. Para desligar uma, clique no acesso dela na aba Notas.</div>
               <div><button type="button" class="btn" id="todas" ${ativas < aptas.length ? '' : 'disabled'}>Habilitar todas as empresas com CNPJ</button></div></section>
           </div>
-          <form class="card pad" id="frot" style="display:flex;flex-direction:column;gap:14px"><h2>Busca automática</h2>
+          <div style="display:flex;flex-direction:column;gap:24px"><form class="card pad" id="frot" style="display:flex;flex-direction:column;gap:14px"><h2>Busca automática</h2>
             <label class="chk"><input type="checkbox" name="diaria" ${p.diaria ? 'checked' : ''} ${algum ? '' : 'disabled'}>Buscar sozinho nas empresas habilitadas</label>
             <div class="g2"><label class="f">Frequência<select name="frequencia">${Object.entries(FREQ).map(([k, l]) => `<option value="${k}" ${k === p.frequencia ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
               <label class="f" id="bdia"><span id="ldia"></span><select name="dia"></select></label></div>
@@ -292,12 +348,14 @@ export function criarTelaNacional(f) {
               <label class="f">A partir de<input type="date" name="inicia" value="${h(p.inicia_em || '')}"></label></div>
             <div class="sub">Cada busca traz tudo o que é novo no portal. Depois é só escolher a competência na aba Notas.</div>
             <div><button class="btn p" ${algum ? '' : 'disabled title="Cadastre o certificado primeiro"'}>Salvar rotina</button></div></form>
+          ${cartaoDrive(drv)}</div>
         </div>
         <section class="card tbl-wrap"><div class="pad" style="padding-bottom:8px"><h2>Empresas com certificado próprio</h2></div>${proprias.length ? `<table class="tbl"><thead><tr><th>Cód.</th><th>Empresa</th><th>CNPJ</th><th>Certificado</th><th data-nosort></th></tr></thead><tbody>
           ${proprias.map(e => `<tr><td>${h(e.codigo || '—')}</td><td><b>${h(e.nome)}</b></td><td>${h(e.cnpj)}</td><td data-ord="${e.a1_validade ? new Date(e.a1_validade).getTime() : 0}">${e.tem_a1 ? `<span class="${vencendo(e.a1_validade) ? 'er-t' : ''}">${vence(e.a1_validade)}</span>` : '<span class="pill pe">Falta cadastrar</span>'}</td><td><div class="acts"><button type="button" class="btn s ${e.tem_a1 ? '' : 'p'}" data-acesso="${e.id}">${e.tem_a1 ? 'Trocar' : 'Cadastrar A1'}</button></div></td></tr>`).join('')}</tbody></table>`
           : '<div class="empty">Nenhuma. Na aba Notas, clique no acesso da empresa para trocar de procuração para certificado próprio.</div>'}</section>`);
       ligarTopo();
       $$('[data-acesso]').forEach(x => x.onclick = () => editarAcesso(E.find(e => e.id === x.dataset.acesso)));
+      ligarDrive(drv, E.find(e => e.ativa) || E[0], vez);
       const fr = $('#frot');
       const dias = v => {
         const k = fr.frequencia.value; $('#bdia').hidden = k === 'diaria'; $('#ldia').textContent = k === 'semanal' ? 'Dia da semana' : 'Dia do mês';

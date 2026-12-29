@@ -81,6 +81,7 @@ automacao-de-notas/
 | Rotas (endereços #/…) | `rota` |
 | Importação do Portal Nacional: notas, acesso (procuração ou certificado próprio), certificados e rotina | `web/nacional.js` |
 | Relatório de NFS-e (contas, tela e PDF) | `web/relatorio-nfse.js`; aba em `web/nacional.js` → `abaRelatorio`; bibliotecas do PDF em `web/vendor/` |
+| Salvar no Google Drive (conexão, pasta mãe, envio) | tela: `web/nacional.js` → `cartaoDrive`, `ligarDrive`; envio: `supabase/functions/nacional/drive.mjs` |
 
 ### Extensão — passo a passo de um download
 | Etapa | Arquivo → função |
@@ -120,6 +121,7 @@ automacao-de-notas/
 | `0040_portal_nacional_fila.sql` | Chaves do Portal Nacional no Vault e disparo da fila a cada minuto (pg_cron + pg_net) |
 | `0041_portal_nacional_certificado_proprio.sql` | Certificado por empresa, vencimento (alerta 30 dias antes) e `nacional_resumo` (Impt. Portal) |
 | `0042_portal_nacional_relatorio.sql` | Número, nomes e valores de cada NFS-e, para o relatório |
+| `0043_portal_nacional_drive.sql` | Google Drive: credencial, conta por escritório, fila de envio e arquivos salvos |
 | `0031_contadores_por_empresa.sql` | Contadores por empresa (`contadores`, `empresas.contador_id`, senha no Vault) + cadastro do escritório RM CONTABILIDADE |
 
 Mudança no banco = novo arquivo `0007_….sql` aqui **e** rodar no SQL Editor do Supabase.

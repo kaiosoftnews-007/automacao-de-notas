@@ -19,7 +19,7 @@ const notaEmAnalise = `(not ${notaCancelada} and coalesce((select ${codigoAnalis
 const temCertificado = `case when n.acesso = 'proprio' then n.a1_cifrado is not null
   else exists (select 1 from nacional.acesso x where x.office_id = n.office_id and x.a1_cifrado is not null) end`;
 const INTERVALOS_REDE = [2, 5, 15, 30, 60];
-export function criarNfse({ q, tx, exigir, cifrar, decifrar, moduloLiberado, montarZip, zipResposta, pastaEmpresa, mmaaaa, consultar = consultarAdn }) {
+export function criarNfse({ q, tx, exigir, cifrar, decifrar, moduloLiberado, montarZip, zipResposta, pastaEmpresa, mmaaaa, aoTerminar, consultar = consultarAdn }) {
   const conf = async (office) => (await q("select a1_cifrado is not null as tem_a1, a1_validade, diaria, frequencia, dia_mes, inicia_em::text as inicia_em, to_char(hora_rotina, 'HH24:MI') as horario from nacional.acesso where office_id = $1", [office])).rows[0];
   const competencia = (d) => {
     exigir(COMP.test(d.competencia ?? ''), 'Competência inválida.');
@@ -49,7 +49,7 @@ export function criarNfse({ q, tx, exigir, cifrar, decifrar, moduloLiberado, mon
     const comp = competencia(d);
     const [config, empresas] = await Promise.all([
       conf(office),
-      q(`select c.id, c.razao_social as nome, c.codigo as codigo, c.cnpj,
+      q(`select c.id, c.razao_social as nome, c.codigo as codigo, c.cnpj, c.pasta,
         coalesce(n.ativa, false) as ativa, coalesce(n.acesso, 'procuracao') as acesso, n.a1_cifrado is not null as tem_a1, n.a1_validade, n.status, n.mensagem, n.ultima_busca,
         coalesce(n.proxima_busca is not null and n.status in ('na_fila', 'sincronizando'), false) as pendente,
         s.concluida_em,
@@ -301,6 +301,9 @@ export function criarNfse({ q, tx, exigir, cifrar, decifrar, moduloLiberado, mon
             ]) as m(competence)
               where competence <= to_char(${mesBrasil}, 'YYYY-MM')) meses
             on conflict (company_id, cnpj, competence) do update set concluida_em = excluded.concluida_em`, [id, e.cnpj, e.competencia_busca]);
+          // Drive: manda o mês anterior e o mês pedido na busca (o mês atual ainda está incompleto).
+          const { rows: [m] } = await c.query(`select to_char(${mesBrasil}, 'YYYY-MM') as atual, to_char(${mesBrasil} - interval '1 month', 'YYYY-MM') as anterior`);
+          await aoTerminar(c, id, office, [...new Set([m.anterior, e.competencia_busca])].filter((x) => x && x < m.atual));
         }
         await c.query(`update nacional.empresas set ultimo_nsu = $2, ultima_busca = now(),
           status = case when $3 then 'sincronizando' else 'ok' end, falhas_rede = 0,

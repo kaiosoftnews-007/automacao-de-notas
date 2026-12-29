@@ -1,6 +1,6 @@
 import { createClient } from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.49.4/+esm';
-import { SUPABASE_URL, SUPABASE_KEY } from './config.js?v=202612291700';
-import { criarTelaNacional } from './nacional.js?v=202612291700';
+import { SUPABASE_URL, SUPABASE_KEY } from './config.js?v=202612291800';
+import { criarTelaNacional } from './nacional.js?v=202612291800';
 
 const sb = createClient(SUPABASE_URL, SUPABASE_KEY);
 const root = document.getElementById('root');
@@ -389,13 +389,13 @@ function ligarAlertas(depois) {
   });
   $$('[data-acao]').forEach(bt => bt.onclick = async () => {
     if (bt.dataset.acao === 'atualizar_senha') return go('#/acesso?esc=' + bt.dataset.esc + '&cont=padrao');
-    if (bt.dataset.acao === 'certificado_a1') return go('#/importacao?fonte=portal&esc=' + bt.dataset.esc + '&aba=config');
+    if (['certificado_a1', 'google_drive'].includes(bt.dataset.acao)) return go('#/importacao?fonte=portal&esc=' + bt.dataset.esc + '&aba=config');
     await pedirExecucao(bt.dataset.esc);
     await q(sb.from('alertas').update({ resolvido_em: new Date().toISOString(), resolvido_por: st.session.user.id }).eq('id', bt.dataset.id));
     carregarMenu(true); depois();
   });
 }
-const ACAO_ALERTA = { atualizar_senha: 'Atualizar senha', tentar_de_novo: 'Tentar de novo', baixar_novas: 'Baixar as novas', certificado_a1: 'Ver certificado' };
+const ACAO_ALERTA = { atualizar_senha: 'Atualizar senha', tentar_de_novo: 'Tentar de novo', baixar_novas: 'Baixar as novas', certificado_a1: 'Ver certificado', google_drive: 'Conectar de novo' };
 
 // ---------- ordenar tabelas clicando no título da coluna ----------
 // Vale para toda tabela do painel (menos as agrupadas, como a Visão de entregas). Clicar de novo inverte.
@@ -918,6 +918,12 @@ async function telaImportacao(params) {
   let id = eAdmin() ? params.get('esc') || st.escImp || '' : st.perfil.escritorio_id;
   if (!id) { id = (await q(sb.from('escritorios').select('id').order('nome').limit(1)))[0]?.id || ''; if (vez !== st.vez) return; }
   st.escImp = id;
+  if (params.has('drive')) {   // voltou do Google
+    const MSG = { ok: 'Google Drive conectado. Informe a pasta mãe e salve.', recusado: 'A conexão com o Google foi cancelada.', permissao: 'Faltou marcar a permissão do Google Drive. Conecte de novo e marque a caixinha.',
+      expirou: 'O link do Google expirou. Clique em conectar de novo.', credencial: 'A credencial do Google está errada ou sem o endereço de retorno. Confira e tente de novo.' };
+    toast(MSG[params.get('drive')] || 'Não foi possível conectar o Google Drive. Tente de novo.');
+    params.delete('drive'); history.replaceState(null, '', '#/importacao?' + params);
+  }
   if (params.get('fonte') === 'portal') return telaNacional(id, ['config', 'relatorio'].includes(params.get('aba')) ? params.get('aba') : 'notas');
   if (params.has('f')) (st.fEsc[id] = st.fEsc[id] || { q: '' }).chip = params.get('f');
   return telaSefaz(id, params.get('aba') === 'downloads' ? 'downloads' : 'empresas');

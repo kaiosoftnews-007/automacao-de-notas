@@ -11,6 +11,8 @@ import process from 'node:process';
 import { spawn } from 'node:child_process';
 import { writeFileSync } from 'node:fs';
 import pg from 'npm:pg@8.13.1';
+import { acharEmpresa, partesDoDrive } from '../nacional/drive.mjs';
+import { driveFalso } from './drive-falso.mjs';
 import { criarAtendimento } from '../nacional/atendimento.mjs';
 import { abrirA1, criarTransporte } from '../nacional/certificado.mjs';
 import { consultarAdn, lerDocumentoAdn } from '../nacional/adn.mjs';
@@ -32,22 +34,24 @@ test('certificado, fila, notas, cancelamento, ZIP e permissões', { skip: !DB &&
   await q(`do $$ begin create role anon; exception when duplicate_object then null; end $$; do $$ begin create role authenticated; exception when duplicate_object then null; end $$;
     create table public.escritorios (id uuid primary key, nome text, ativo boolean default true);
     create table public.perfis (user_id uuid primary key, papel text, escritorio_id uuid);
-    create table public.empresas (id uuid primary key, escritorio_id uuid references public.escritorios(id), codigo text, razao_social text, cnpj text, ativa boolean default true, uf text default 'GO')`);
+    create table public.empresas (id uuid primary key, escritorio_id uuid references public.escritorios(id), codigo text, razao_social text, cnpj text, ativa boolean default true, uf text default 'GO', pasta text);
+    create table public.rotinas (escritorio_id uuid, pasta_destino text)`);
   await q(readFileSync(new URL('../../migrations/0039_portal_nacional.sql', import.meta.url), 'utf8'));
   await q(`create table public.alertas (id uuid default gen_random_uuid(), escritorio_id uuid, empresa_id uuid, tipo text, titulo text, detalhe text, acao text);
     create function public.pode_ver(e uuid) returns boolean language sql as 'select true';
     create schema cron; create function cron.schedule(a text, b text, c text) returns bigint language sql as 'select 1::bigint'`);
   await q(readFileSync(new URL('../../migrations/0041_portal_nacional_certificado_proprio.sql', import.meta.url), 'utf8'));
   await q(readFileSync(new URL('../../migrations/0042_portal_nacional_relatorio.sql', import.meta.url), 'utf8'));
+  await q(readFileSync(new URL('../../migrations/0043_portal_nacional_drive.sql', import.meta.url), 'utf8'));
   await q(`insert into escritorios values ('${ESC}','Um',true),('${OUTRO}','Dois',true)`);
   await q(`insert into perfis values ('${ADMIN}','admin',null),('${COMUM}','escritorio','${OUTRO}')`);
   await q(`insert into empresas values ('${E1}','${ESC}','101','ALFA LTDA','11.111.111/0001-11',true),('${E2}','${ESC}','102','BETA LTDA','22.222.222/0001-22',true)`);
   const lote = [nota(1, chave(1), '99999999000199', CNPJ, '<valores><vServPrest><vServ>1000.00</vServ></vServPrest><trib><tribFed><vRetIRRF>15.00</vRetIRRF></tribFed></trib></valores>'), nota(2, chave(2), CNPJ, '99999999000199'), cancel(3, chave(2))];
   const pedidos = [];
-  let fundo = [], continuou = 0;
+  const g = driveFalso(); let fundo = [], continuou = 0;
   const atender = criarAtendimento({ q, tx, chaves: async () => ({ cofre: 'x'.repeat(32), fila: 'segredo' }), origens: ['https://painel.teste'],
     usuarioDoToken: async (k) => ({ admin: ADMIN, comum: COMUM })[k] ?? null,
-    emSegundoPlano: (p) => { fundo.push(p); }, continuar: async () => { continuou++; },
+    emSegundoPlano: (p) => { fundo.push(p); }, continuar: async () => { continuou++; }, retorno: 'https://x/google', painel: 'https://painel.teste', buscarGoogle: g.buscar,
     consultar: async ({ cnpj, nsu }) => { pedidos.push([cnpj, String(nsu)]); if (cnpj !== CNPJ) throw new ErroAdn('Sem procuração.', 'procuracao', 60); return String(nsu) === '0' ? lote : []; } });
   fim.push(() => pool.end());
   const base = 'https://x.supabase.co/nacional';
@@ -126,6 +130,60 @@ test('certificado, fila, notas, cancelamento, ZIP e permissões', { skip: !DB &&
   assert.deepEqual((await q("select empresa_id, status, tomadas from public.nacional_resumo('2026-11-01') order by empresa_id")).rows.map((x) => [x.status, x.tomadas]), [['ok', 1], ['pendente', 0]]);
   assert.equal((await q("select status from public.nacional_resumo(date_trunc('month', now())::date) where empresa_id = $1", [E1])).rows[0].status, 'pendente', 'mês ainda aberto não fica pronto');
 
+  // Google Drive: pastas que já existem, sem tocar nos ZIPs da Sefaz
+  const mes = '112026', dr = () => ok('drive');
+  assert.equal((await dr()).credencial, false);
+  assert.equal((await api('driveconectar')).status, 400);
+  assert.equal((await api('drivecredencial', { escritorio: OUTRO, client_id: 'abcdefghij.apps.googleusercontent.com', client_secret: 'segredo-longo' }, 'comum')).status, 403);
+  assert.equal((await dr()).retorno, 'https://x/google');
+  await ok('drivecredencial', { client_id: 'abcdefghij.apps.googleusercontent.com', client_secret: 'segredo-longo' });
+  assert.ok(!(await q('select segredo_cifrado s from nacional.google')).rows[0].s.includes('segredo-longo'));
+  const ida = new URL((await ok('driveconectar')).url), estado = ida.searchParams.get('state');
+  assert.equal(ida.searchParams.get('access_type'), 'offline');
+  const volta = async (qs) => (await atender(new Request(`${base}/google?${new URLSearchParams(qs)}`))).headers.get('location');
+  assert.match(await volta({ state: estado.slice(0, -2) + 'xx', code: 'c' }), /drive=expirou/);
+  assert.match(await volta({ state: estado, error: 'access_denied' }), /drive=recusado/);
+  g.escopo = 'openid email'; assert.match(await volta({ state: estado, code: 'c' }), /drive=permissao/); g.escopo = null;
+  assert.match(await volta({ state: estado, code: 'c' }), new RegExp(`^https://painel.teste/#/importacao.*esc=${ESC}&drive=ok$`));
+  assert.deepEqual([(await dr()).conectado, (await dr()).email], [true, 'conta@exemplo.com']);
+  assert.match((await (await api('drivesalvar', { ativo: true, pasta: 'NAO EXISTE' })).json()).erro, /Não achei a pasta/);
+  assert.match((await (await api('drivesalvar', { ativo: true, pasta: 'C:\\Clientes' })).json()).erro, /Meu Drive/);
+  const clientes = g.pasta('CLIENTES', 'root'), nilza = g.pasta('Nilza', clientes), alfa = g.pasta('0101 alfa', nilza), notas = g.pasta('Notas', alfa), pMes = g.pasta(mes, notas);
+  g.pasta('1010 - OUTRA', nilza);
+  const sefaz = g.arquivo('Entrada_112026.zip', pMes, 'da sefaz'), manual = g.arquivo('Prestadas_112026.zip', pMes, 'posto na mão');
+  assert.equal((await ok('drivesalvar', { ativo: true, pasta: 'G:\\Meu Drive\\clientes\\NILZA' })).pasta, 'clientes / NILZA');
+  const pastasAntes = g.contar();
+  assert.equal((await ok('driveenviar', { competencia: '2026-11' })).novos, 1); await executar();
+  const noMes = () => g.filhos(pMes).map((x) => x.name).sort();
+  assert.deepEqual(noMes(), ['Cancelamentos_112026.zip', 'Entrada_112026.zip', 'Prestadas_112026 (2).zip', 'Prestadas_112026.zip', 'Tomadas_112026.zip'], 'usa as pastas que já existem');
+  assert.equal(g.contar(), pastasAntes, 'não criou pasta repetida');
+  assert.deepEqual([g.ler(sefaz), g.ler(manual)], ['da sefaz', 'posto na mão'], 'não mexe no que já estava lá');
+  assert.ok(g.ler(g.filhos(pMes).find((x) => x.name.startsWith('Tomadas')).id).includes(`${chave(1)}.xml`));
+  const env = g.envios; await ok('driveenviar', { competencia: '2026-11' }); await executar(); assert.equal(g.envios, env, 'nada novo: não envia de novo');
+  await q(`insert into nacional.documentos select company_id, cnpj, 50, '${chave(9)}', competence, evento, tomada, prestada, xml, null, retencoes, resumo from nacional.documentos where nsu = 1`);
+  await ok('driveenviar', { competencia: '2026-11' }); await executar();
+  assert.equal(noMes().length, 5, 'nota nova atualiza o próprio ZIP'); assert.ok(g.ler(g.filhos(pMes).find((x) => x.name.startsWith('Tomadas')).id).includes(chave(9)));
+  await q('delete from nacional.documentos where nsu = 50');
+  // Pasta do cadastro vale mais; empresa sem pasta ganha uma nova; NOTAS e mês são criados
+  await q(`update public.empresas set pasta = 'G:\\Meu Drive\\CLIENTES', codigo = '77' where id = '${E1}'`);
+  await ok('driveenviar', { competencia: '2026-11' }); await executar();
+  const nova = g.filhos(clientes).find((x) => x.name === '77 - ALFA LTDA'); assert.ok(nova);
+  assert.deepEqual(g.filhos(g.filhos(g.filhos(nova.id).find((x) => x.name === 'NOTAS').id).find((x) => x.name === mes).id).map((x) => x.name).sort(), ['Cancelamentos_112026.zip', 'Prestadas_112026.zip', 'Tomadas_112026.zip']);
+  // Falha passageira tenta de novo; autorização encerrada avisa uma vez e para
+  await q('delete from nacional.drive_arquivos'); g.falhar = 1; await ok('driveenviar', { competencia: '2026-11' }); await executar();
+  assert.deepEqual([(await dr()).pendentes, /500/.test((await dr()).erro)], [1, true]);
+  await q("update nacional.drive_fila set proxima = now()"); g.revogado = true; await fila('segredo'); await executar();
+  assert.equal((await dr()).reconectar, true); assert.equal((await q("select count(*)::int n from alertas where acao = 'google_drive'")).rows[0].n, 1);
+  g.revogado = false; assert.match(await volta({ state: estado, code: 'c' }), /drive=ok/); await fila('segredo'); await executar();
+  assert.equal((await dr()).pendentes, 0);
+  await q("delete from alertas"); await q(`update public.empresas set codigo = '101', pasta = null where id = '${E1}'`);
+  // Terminou a busca de um mês pedido: vai sozinho para a fila do Drive
+  await q('delete from nacional.drive_arquivos'); await q("update nacional.empresas set consultar_apos = null, status = 'ok'"); 
+  await ok('buscar', { empresas: [E1], competencia: '2026-11' }); await executar();
+  assert.equal((await q('select count(*)::int n from nacional.drive_arquivos')).rows[0].n, 3);
+  await ok('drivedesconectar'); assert.equal((await dr()).conectado, false); assert.equal(g.revogacoes, 1);
+  pedidos.length = 0;
+
   // Ordem: procuração primeiro, certificado próprio depois (mesmo que tenha entrado antes na fila)
   await q("update nacional.empresas set ultimo_nsu = 0, consultar_apos = null, status = 'na_fila', proxima_busca = now() - case when acesso = 'proprio' then interval '1 hour' else interval '1 minute' end");
   pedidos.length = 0; await fila('segredo'); await executar();
@@ -194,6 +252,16 @@ test('respostas do portal e leitura da nota', async () => {
   await assert.rejects(com(200, { LoteDFe: [] }), { code: 'erro' });
   const d = lerDocumentoAdn(nota(1, chave(1), CNPJ, '99999999000199'), CNPJ);
   assert.deepEqual([d.competencia, d.prestada, d.tomada, d.numero], ['2026-11', true, false, '1']);
+});
+
+test('caminho do Drive e pasta da empresa seguem a regra da Sefaz', () => {
+  assert.deepEqual(partesDoDrive('G:\\Meu Drive\\CLIENTES\\NILZA'), ['CLIENTES', 'NILZA']);
+  assert.equal(partesDoDrive('C:\\PASTA DENISE\\EMPRESAS'), null); assert.equal(partesDoDrive('CLIENTES / NILZA'), null);
+  assert.deepEqual(partesDoDrive('Meu Drive / CLIENTES / NILZA', true), ['CLIENTES', 'NILZA']); assert.equal(partesDoDrive('C:\\X', true), null);
+  const p = ['12 - BETA', '2 - ALFA', 'Serviços Ômega Ltda'].map((name) => ({ name }));
+  assert.equal(acharEmpresa(p, { codigo: '002', nome: 'X' }).name, '2 - ALFA');
+  assert.equal(acharEmpresa(p, { codigo: '9', nome: 'SERVICOS OMEGA LTDA' }).name, 'Serviços Ômega Ltda');
+  assert.equal(acharEmpresa(p, { codigo: '1', nome: 'NOVA' }), null);
 });
 
 test('encerra', async () => { for (const f of fim) await f(); });

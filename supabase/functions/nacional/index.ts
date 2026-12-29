@@ -39,6 +39,6 @@ async function continuar() {
   await r.body?.cancel();
 }
 
-Deno.serve(criarAtendimento({ q, tx, chaves, origens: ORIGENS, usuarioDoToken, continuar,
+Deno.serve(criarAtendimento({ q, tx, chaves, origens: ORIGENS, usuarioDoToken, continuar, painel: ORIGENS[0], retorno: `${URL_SUPABASE}/functions/v1/nacional/google`,
   // @ts-ignore EdgeRuntime só existe no Supabase
   emSegundoPlano: (p: Promise<unknown>) => EdgeRuntime.waitUntil(p) }));
