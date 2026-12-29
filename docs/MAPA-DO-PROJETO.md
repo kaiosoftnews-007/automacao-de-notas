@@ -80,7 +80,7 @@ automacao-de-notas/
 | Competência padrão e lista de meses | `compPadrao`, `compOpcoes` |
 | Rotas (endereços #/…) | `rota` |
 | Importação do Portal Nacional: notas, acesso (procuração ou certificado próprio), certificados e rotina | `web/nacional.js` |
-| Relatório de NFS-e (contas, tela e PDF) | `web/relatorio-nfse.js`; aba em `web/nacional.js` → `abaRelatorio`; bibliotecas do PDF em `web/vendor/` |
+| Relatório de NFS-e (contas, tela e PDF) | `web/relatorio-nfse.js`; tela "Relatórios importação" (`#/relatorios`) em `web/nacional.js` → `abaRelatorio`; bibliotecas do PDF em `web/vendor/` |
 | Salvar no Google Drive (conexão, pasta mãe, envio) | tela: `web/nacional.js` → `cartaoDrive`, `ligarDrive`; envio: `supabase/functions/nacional/drive.mjs` |
 
 ### Extensão — passo a passo de um download

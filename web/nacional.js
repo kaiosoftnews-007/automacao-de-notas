@@ -1,6 +1,6 @@
 // Portal Nacional (NFS-e): notas de serviço tomadas e prestadas. A busca roda na função do Supabase (supabase/functions/nacional).
-import { NACIONAL_URL } from './config.js?v=202612291800';
-import { resumir, relatorioHtml, gerarPdf, zipar } from './relatorio-nfse.js?v=202612291800';
+import { NACIONAL_URL } from './config.js?v=202612291900';
+import { resumir, relatorioHtml, gerarPdf, zipar } from './relatorio-nfse.js?v=202612291900';
 
 const SIT = {   // situação: [cor do selo, texto, cor da bolinha]
   importadas: ['ok', 'Com notas', 'g'], sem_movimento: ['sm', 'Sem movimento', 'z'], nao_consultada: ['na', 'Não consultada', 'z'],
@@ -38,7 +38,7 @@ const plural = (x, um, varios) => `${x} ${x === 1 ? um : varios}`;
 
 // "f" são as funções do app.js que esta tela usa.
 export function criarTelaNacional(f) {
-  const { sb, st, h, $, $$, q, n, quando, toast, layout, kpi, confirmar, compNome, go, semAcento, topoImportacao, ligarImportacao, limparCache } = f;
+  const { sb, st, h, $, $$, q, n, quando, toast, layout, kpi, confirmar, compNome, compOpcoes, eAdmin, go, semAcento, topoImportacao, ligarImportacao, limparCache } = f;
   const u = { esc: '', busca: '', chip: 'todas', sel: new Set() };
   const novoRel = () => ({ sel: null, modelo: 'completo', uf: '', tipo: '', soRetencao: false, porEmpresa: false, busca: '', abertas: new Set() });
   let rel = novoRel();   // escolhas da aba Relatório
@@ -112,10 +112,12 @@ export function criarTelaNacional(f) {
     pagina(0);
   }
 
-  // Aba Relatório: aparece na tela conforme a seleção; o PDF sai com o mesmo conteúdo.
+  // Tela Relatórios importação: aparece na tela conforme a seleção; o PDF sai com o mesmo conteúdo.
+  const topoRelatorio = (escs, esc) => `<div class="top"><div><h1>Relatórios importação</h1><div class="sub" style="margin-top:6px">Notas de serviço (NFS-e) importadas do Portal Nacional</div></div>
+      <div class="filters">${eAdmin() ? `<label class="f">Escritório<select id="resc">${escs.map(e => `<option value="${e.id}" ${e.id === esc ? 'selected' : ''}>${h(e.nome)}</option>`).join('')}</select></label>` : ''}<label class="f">Competência<select id="comp">${compOpcoes()}</select></label></div></div>`;
   async function abaRelatorio(vez, topo, ligarTopo, nomeEsc) {
     let todas;
-    try { todas = await dadosRelatorio(); } catch (e) { if (vez !== st.vez) return; await layout(vez, 'importacao', `${topo()}<section class="card pad"><h2>Não foi possível montar o relatório</h2><div class="sub" style="margin-top:8px">${h(e.message)}</div></section>`); return ligarTopo(); }
+    try { todas = await dadosRelatorio(); } catch (e) { if (vez !== st.vez) return; await layout(vez, 'relatorios', `${topo()}<section class="card pad"><h2>Não foi possível montar o relatório</h2><div class="sub" style="margin-top:8px">${h(e.message)}</div></section>`); return ligarTopo(); }
     if (vez !== st.vez) return;
     const ids = new Set(todas.map(e => e.id));
     if (rel.sel) { rel.sel = new Set([...rel.sel].filter(id => ids.has(id))); if (!rel.sel.size) rel.sel = null; }
@@ -123,7 +125,7 @@ export function criarTelaNacional(f) {
     const ufs = [...new Set(todas.map(e => e.uf).filter(Boolean))].sort();
     if (rel.uf && !ufs.includes(rel.uf)) rel.uf = '';
     const segs = (nome, atual, ops) => `<div class="seg" role="group">${ops.map(([v, l]) => `<button type="button" data-seg="${nome}" data-v="${v}" class="${String(atual) === v ? 'on' : ''}" aria-pressed="${String(atual) === v}">${l}</button>`).join('')}</div>`;
-    await layout(vez, 'importacao', `${topo()}${!todas.length ? '<section class="card"><div class="empty">Nenhuma empresa habilitada no Portal Nacional. Habilite em Certificados e rotina.</div></section>' : `
+    await layout(vez, 'relatorios', `${topo()}${!todas.length ? '<section class="card"><div class="empty">Nenhuma empresa habilitada no Portal Nacional. Habilite em Importação, Portal Nacional, Certificados e rotina.</div></section>' : `
       <section class="card pad rel-filtros"><div class="rel-col"><h2>O que sai no relatório</h2>
           <div class="f">Conteúdo${segs('modelo', rel.modelo, [['completo', 'Completo'], ['resumo', 'Só o resumo']])}</div>
           <div class="g2"><label class="f">Estado da empresa<select id="ruf"><option value="">Todos</option>${ufs.map(x => `<option ${x === rel.uf ? 'selected' : ''}>${h(x)}</option>`).join('')}</select></label>
@@ -311,12 +313,13 @@ export function criarTelaNacional(f) {
     if (esc && aba !== 'relatorio') try { [p, drv] = await Promise.all([chamar('painel', { competencia: comp() }), aba === 'config' ? chamar('drive').catch(() => null) : null]); } catch (e) { erro = e; }
     if (vez !== st.vez) return;
 
-    const topo = (acoes = '') => `${topoImportacao(escs, esc, 'portal', acoes)}
-      <div class="tabs"><button type="button" class="tab ${aba === 'notas' ? 'on' : ''}" data-aba="notas">Notas</button><button type="button" class="tab ${aba === 'relatorio' ? 'on' : ''}" data-aba="relatorio">Relatório</button><button type="button" class="tab ${aba === 'config' ? 'on' : ''}" data-aba="config">Certificados e rotina</button></div>`;
+    const topo = (acoes = '') => aba === 'relatorio' ? topoRelatorio(escs, esc) : `${topoImportacao(escs, esc, 'portal', acoes)}
+      <div class="tabs"><button type="button" class="tab ${aba === 'notas' ? 'on' : ''}" data-aba="notas">Notas</button><button type="button" class="tab ${aba === 'config' ? 'on' : ''}" data-aba="config">Certificados e rotina</button></div>`;
     const ligarTopo = () => {
-      ligarImportacao(esc);
+      if (aba !== 'relatorio') ligarImportacao(esc);
+      else if ($('#resc')) $('#resc').onchange = e => go('#/relatorios?esc=' + e.target.value);
       $('#comp').onchange = e => { st.comp = e.target.value; u.sel.clear(); st.nacional(); };
-      $$('[data-aba]').forEach(x => x.onclick = () => { if (x.dataset.aba !== aba) go(`#/importacao?fonte=portal&esc=${esc}${x.dataset.aba === 'notas' ? '' : '&aba=' + x.dataset.aba}`); });
+      $$('[data-aba]').forEach(x => x.onclick = () => { if (x.dataset.aba !== aba) go(`#/importacao?fonte=portal&esc=${esc}${x.dataset.aba === 'config' ? '&aba=config' : ''}`); });
     };
 
     st.reexibir = aba === 'notas' ? st.nacional : null;   // formulário não se redesenha sozinho
@@ -378,7 +381,12 @@ export function criarTelaNacional(f) {
     const passa = { todas: () => true, com: temNotas, tomadas: e => e.tomadas > 0, prestadas: e => e.prestadas > 0, retencao: e => e.ret_total > 0, procuracao: e => e.ativa && e.acesso !== 'proprio', proprio: e => e.ativa && e.acesso === 'proprio' };
     const passaChip = e => (passa[u.chip] || (x => sit(x) === u.chip))(e);
     const cel = (e, k) => { if (!e[k] && !e.concluida_em) return '—';
-      return `${e[k] ? `<button type="button" class="btn s" data-ver="${k}" data-id="${e.id}" aria-label="Ver notas ${k} de ${h(e.nome)}">${n(e[k])}</button>` : '0'}${e[k + '_canceladas'] ? `<div class="info er-t">${plural(e[k + '_canceladas'], 'cancelada', 'canceladas')}</div>` : ''}${e[k + '_em_analise'] ? `<div class="info er-t">${e[k + '_em_analise']} em análise</div>` : ''}${k === 'tomadas' && e.ret_total ? `<div class="info sub" title="${h(partes(retEmpresa(e)))}">${real(e.ret_total)} retido</div>` : ''}`; };
+      return `${e[k] ? `<button type="button" class="btn s" data-ver="${k}" data-id="${e.id}" aria-label="Ver notas ${k} de ${h(e.nome)}">${n(e[k])}</button>` : '0'}`; };
+    // Canceladas: tomadas e prestadas juntas. Retidos: só das tomadas que valem.
+    const cancDe = e => e.tomadas_canceladas + e.prestadas_canceladas, analiseDe = e => e.tomadas_em_analise + e.prestadas_em_analise;
+    const celCanc = e => { if (!e.concluida_em && !temNotas(e)) return '—'; const x = cancDe(e), y = analiseDe(e);
+      return `<span class="${x ? 'er-t' : ''}" title="${plural(e.tomadas_canceladas, 'tomada', 'tomadas')} · ${plural(e.prestadas_canceladas, 'prestada', 'prestadas')}">${x ? `<b>${n(x)}</b>` : '0'}</span>${y ? `<div class="info er-t">${y} em análise</div>` : ''}`; };
+    const celRet = e => { if (!e.concluida_em && !temNotas(e)) return '—'; return e.ret_total ? `<b>${real(e.ret_total)}</b><div class="info sub" title="${h(partes(retEmpresa(e)))}">${partes(retEmpresa(e)).split(' · ').map(h).join('<br>')}</div>` : real(0); };
     const podeBuscar = e => temCert(e, p.tem_a1) && e.ativa && e.apta && !e.pendente;
     await layout(vez, 'importacao', `${topo(`<button type="button" class="btn p" id="buscar" ${E.some(podeBuscar) ? '' : 'disabled'}>▶ Buscar todas</button>
         <button type="button" class="btn" id="zip" ${com ? '' : 'disabled'}>Baixar ZIP do mês</button>
@@ -397,17 +405,18 @@ export function criarTelaNacional(f) {
         ${ret ? `<button type="button" class="chip ${u.chip === 'retencao' ? 'on' : ''}" data-k="retencao">Com retenção <em>${E.filter(e => e.ret_total > 0).length}</em></button>` : ''}
         ${Object.entries(SIT).filter(([k]) => conta(k)).map(([k, s]) => `<button type="button" class="chip ${u.chip === k ? 'on' : ''}" data-k="${k}"><i class="${s[2]}"></i>${s[1]} <em>${conta(k)}</em></button>`).join('')}</div>
       <div class="card selbar" id="nsel" hidden><span id="nselq"></span><button type="button" class="btn s p" id="nselb">Buscar selecionadas</button><button type="button" class="btn s" id="nsell">Limpar</button></div>
-      <section class="card tbl-wrap">${E.length ? `<table class="tbl"><thead><tr><th class="chk-col" data-nosort><input type="checkbox" id="nt" aria-label="Selecionar todas"></th><th>Código</th><th>Empresa</th><th>Acesso</th><th>Situação</th><th class="c">Tomadas</th><th class="c">Prestadas</th><th data-nosort></th></tr></thead><tbody>
+      <section class="card tbl-wrap">${E.length ? `<table class="tbl tnac"><thead><tr><th class="chk-col" data-nosort><input type="checkbox" id="nt" aria-label="Selecionar todas"></th><th>Código</th><th>Empresa</th><th>Acesso</th><th>Situação</th><th class="c">Tomadas</th><th class="c">Prestadas</th><th class="c">Canceladas</th><th class="dir">Retidos</th><th data-nosort></th></tr></thead><tbody>
         ${E.map(e => { const s = sit(e), d = detalhe(e, p.tem_a1);
           return `<tr data-linha="${e.id}" class="${s === 'erro' ? 'lin-er' : ''}"><td class="chk-col"><input type="checkbox" data-sel="${e.id}" aria-label="Selecionar ${h(e.nome)}" ${podeBuscar(e) ? '' : 'disabled'} ${u.sel.has(e.id) ? 'checked' : ''}></td><td>${h(e.codigo || '—')}</td>
-          <td data-ord="${h(e.nome)}"><b>${h(e.nome)}</b><div class="info sub">${h(e.cnpj || 'Sem CNPJ')}</div></td>
+          <td class="nome" data-ord="${h(e.nome)}"><b>${h(e.nome)}</b><div class="info sub">${h(e.cnpj || 'Sem CNPJ')}</div></td>
           <td data-ord="${e.ativa ? e.acesso : ''}">${!e.ativa ? '—' : `<button type="button" class="acesso" data-acesso="${e.id}" title="Clique para mudar o acesso">${e.acesso === 'proprio' ? `<span class="pill ${e.tem_a1 ? 'mu' : 'pe'}">Certificado próprio</span><div class="info ${e.tem_a1 && vencendo(e.a1_validade) ? 'er-t' : 'sub'}">${e.tem_a1 ? vence(e.a1_validade) : 'falta cadastrar'}</div>` : '<span class="pill cont">Procuração</span><div class="info sub">pelo A1 do escritório</div>'}</button>`}</td>
-          <td data-ord="${SIT[s][1]}"><span class="pill ${SIT[s][0]}">${SIT[s][1]}</span>${d ? `<div class="info sub" style="max-width:210px" title="${h(d)}">${h(d)}</div>` : e.concluida_em ? `<div class="info sub">${quando(e.concluida_em)}</div>` : ''}</td>
+          <td data-ord="${SIT[s][1]}"><span class="pill ${SIT[s][0]}">${SIT[s][1]}</span>${d ? `<div class="info sub" title="${h(d)}">${h(d)}</div>` : e.concluida_em ? `<div class="info sub">${quando(e.concluida_em)}</div>` : ''}</td>
           <td class="c" data-ord="${e.tomadas}">${cel(e, 'tomadas')}</td><td class="c" data-ord="${e.prestadas}">${cel(e, 'prestadas')}</td>
+          <td class="c" data-ord="${cancDe(e)}">${celCanc(e)}</td><td class="dir" data-ord="${e.ret_total}">${celRet(e)}</td>
           <td><div class="acts">${!e.ativa ? `<button type="button" class="btn s" data-liga="${e.id}" ${e.apta ? '' : 'disabled'}>Habilitar</button>`
             : e.acesso === 'proprio' && !e.tem_a1 ? `<button type="button" class="btn s p" data-acesso="${e.id}">Cadastrar A1</button>`
             : e.status === 'procuracao' && !e.pendente ? `<button type="button" class="btn s" data-buscar="${e.id}">Buscar</button><button type="button" class="btn s p" data-acesso="${e.id}" data-comecar="proprio">Usar A1 da empresa</button>`
-            : `<button type="button" class="btn s" data-buscar="${e.id}" ${podeBuscar(e) ? '' : 'disabled'}>Buscar</button><button type="button" class="btn s" data-zip="${e.id}" ${temNotas(e) ? '' : 'disabled'}>Baixar XMLs</button>`}</div></td></tr>`; }).join('')}
+            : `<button type="button" class="btn s" data-buscar="${e.id}" ${podeBuscar(e) ? '' : 'disabled'}>Buscar</button><button type="button" class="btn s" data-zip="${e.id}" ${temNotas(e) ? '' : 'disabled'} title="Baixar os XMLs desta empresa">XMLs</button>`}</div></td></tr>`; }).join('')}
         </tbody></table><div class="empty" id="nvazio" hidden>Nenhuma empresa com esse filtro.</div>` : '<div class="empty">Nenhuma empresa neste escritório.</div>'}</section>`);
     ligarTopo();
     const achar = id => E.find(e => e.id === id);
@@ -430,7 +439,7 @@ export function criarTelaNacional(f) {
     $('#zip').onclick = () => baixar('arquivos', {}, `nfse-${comp()}.zip`);
     $('#zipc').onclick = () => baixar('arquivos', { lote: 'cancelamentos' }, `nfse-cancelamentos-${comp()}.zip`);
     // Leva para o relatório as empresas marcadas; sem marcar nenhuma, vão todas.
-    $('#rel').onclick = () => { rel.sel = u.sel.size ? new Set(u.sel) : null; go(`#/importacao?fonte=portal&esc=${esc}&aba=relatorio`); };
+    $('#rel').onclick = () => { rel.sel = u.sel.size ? new Set(u.sel) : null; go('#/relatorios?esc=' + esc); };
     $$('[data-buscar]').forEach(b => b.onclick = () => buscar(b, [b.dataset.buscar]));
     $$('[data-zip]').forEach(b => b.onclick = () => { const e = achar(b.dataset.zip); baixar('arquivos', { empresa: e.id }, `nfse-${e.codigo || String(e.cnpj || '').replace(/\D/g, '')}-${comp()}.zip`); });
     $$('[data-ver]').forEach(b => b.onclick = () => verNotas(achar(b.dataset.id), b.dataset.ver));

@@ -1,6 +1,6 @@
 import { createClient } from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.49.4/+esm';
-import { SUPABASE_URL, SUPABASE_KEY } from './config.js?v=202612291800';
-import { criarTelaNacional } from './nacional.js?v=202612291800';
+import { SUPABASE_URL, SUPABASE_KEY } from './config.js?v=202612291900';
+import { criarTelaNacional } from './nacional.js?v=202612291900';
 
 const sb = createClient(SUPABASE_URL, SUPABASE_KEY);
 const root = document.getElementById('root');
@@ -182,7 +182,7 @@ const ic = d => `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" str
 const ICO = {
   painel: 'M3 12l9-8 9 8M5 10v10h14V10', entregas: 'M4 6h16v14H4zM4 10h16M8 3v4M16 3v4', escritorios: 'M4 21V5h10v16M14 9h6v12M8 9h2M8 13h2M8 17h2',
   alertas: 'M12 3l9 16H3zM12 10v4M12 17h.01', acesso: 'M7 11V7a5 5 0 0110 0v4M5 11h14v10H5z', atualizacoes: 'M12 3v12M7 10l5 5 5-5M4 21h16',
-  rotina: 'M12 7v5l3 2M12 3a9 9 0 100 18 9 9 0 000-18z', importacao: 'M12 3v11M8 10l4 4 4-4M4 14v6h16v-6',
+  rotina: 'M12 7v5l3 2M12 3a9 9 0 100 18 9 9 0 000-18z', relatorios: 'M4 21V10M10 21V4M16 21v-8M21 21H3', importacao: 'M12 3v11M8 10l4 4 4-4M4 14v6h16v-6',
 };
 const haQuanto = t => {
   if (!t) return '—';
@@ -200,9 +200,9 @@ async function layout(vez, ativo, conteudo) {
   const atrasados = m.principal ? pcs.filter(p => desatualizado(p, m.principal)).length : 0;
   const parados = pcs.filter(p => p.verificacao_desde && pcOnline(p));
   const itens = eAdmin()
-    ? [['#/', 'Painel geral', 'painel'], ['#/importacao', 'Importação', 'importacao'], ['#/entregas', 'Atividades mensais', 'entregas'], ['#/escritorios', 'Escritórios', 'escritorios'],
+    ? [['#/', 'Painel geral', 'painel'], ['#/entregas', 'Atividades mensais', 'entregas'], ['#/escritorios', 'Escritórios', 'escritorios'], ['#/importacao', 'Importação', 'importacao'], ['#/relatorios', 'Relatórios importação', 'relatorios'],
        ['#/alertas', 'Alertas', 'alertas'], ['#/acesso', 'Acesso à Sefaz', 'acesso'], ['#/atualizacoes', 'Atualizações', 'atualizacoes']]
-    : [['#/importacao', 'Importação', 'importacao'], ['#/entregas', 'Atividades mensais', 'entregas'], ['#/escritorio/' + st.perfil.escritorio_id, 'Meu escritório', 'escritorios'],
+    : [['#/entregas', 'Atividades mensais', 'entregas'], ['#/escritorio/' + st.perfil.escritorio_id, 'Meu escritório', 'escritorios'], ['#/importacao', 'Importação', 'importacao'], ['#/relatorios', 'Relatórios importação', 'relatorios'],
        ['#/alertas', 'Alertas', 'alertas'], ['#/acesso', 'Acesso à Sefaz', 'acesso'], ['#/rotina/' + st.perfil.escritorio_id, 'Rotina automática', 'rotina']];
   st.itensMenu = itens;
   const estadoPc = p => !pcOnline(p) ? 'offline' : p.verificacao_desde ? 'verificação' :
@@ -913,18 +913,24 @@ function ligarImportacao(id) {
   $$('[data-fonte]').forEach(x => x.onclick = () => { if (x.dataset.fonte !== fonte()) ir(x.dataset.fonte, id); });
   if ($('#impEsc')) $('#impEsc').onchange = e => ir(fonte(), e.target.value);
 }
-async function telaImportacao(params) {
+// Escritório escolhido: o do endereço, o último usado ou o primeiro da lista.
+async function escritorioAtual(params) {
   const vez = ++st.vez;
   let id = eAdmin() ? params.get('esc') || st.escImp || '' : st.perfil.escritorio_id;
-  if (!id) { id = (await q(sb.from('escritorios').select('id').order('nome').limit(1)))[0]?.id || ''; if (vez !== st.vez) return; }
-  st.escImp = id;
+  if (!id) { id = (await q(sb.from('escritorios').select('id').order('nome').limit(1)))[0]?.id || ''; if (vez !== st.vez) return null; }
+  return st.escImp = id;
+}
+async function telaImportacao(params) {
+  if (params.get('aba') === 'relatorio') { params.delete('aba'); params.delete('fonte'); return go('#/relatorios?' + params); }   // endereço antigo
+  const id = await escritorioAtual(params);
+  if (id == null) return;
   if (params.has('drive')) {   // voltou do Google
     const MSG = { ok: 'Google Drive conectado. Informe a pasta mãe e salve.', recusado: 'A conexão com o Google foi cancelada.', permissao: 'Faltou marcar a permissão do Google Drive. Conecte de novo e marque a caixinha.',
       expirou: 'O link do Google expirou. Clique em conectar de novo.', credencial: 'A credencial do Google está errada ou sem o endereço de retorno. Confira e tente de novo.' };
     toast(MSG[params.get('drive')] || 'Não foi possível conectar o Google Drive. Tente de novo.');
     params.delete('drive'); history.replaceState(null, '', '#/importacao?' + params);
   }
-  if (params.get('fonte') === 'portal') return telaNacional(id, ['config', 'relatorio'].includes(params.get('aba')) ? params.get('aba') : 'notas');
+  if (params.get('fonte') === 'portal') return telaNacional(id, params.get('aba') === 'config' ? 'config' : 'notas');
   if (params.has('f')) (st.fEsc[id] = st.fEsc[id] || { q: '' }).chip = params.get('f');
   return telaSefaz(id, params.get('aba') === 'downloads' ? 'downloads' : 'empresas');
 }
@@ -1765,7 +1771,7 @@ function naoEncontrado(titulo, texto) {
 }
 
 // ---------- Portal Nacional (NFS-e) ----------
-const telaNacional = criarTelaNacional({ sb, st, h, $, $$, q, n, quando, toast, layout, kpi, confirmar, compOpcoes, compNome, go, semAcento, topoImportacao, ligarImportacao, limparCache });
+const telaNacional = criarTelaNacional({ sb, st, h, $, $$, q, n, quando, toast, layout, kpi, confirmar, compOpcoes, compNome, go, semAcento, topoImportacao, ligarImportacao, limparCache, eAdmin });
 
 // ---------- roteador ----------
 async function rota() {
@@ -1791,6 +1797,7 @@ async function rota() {
     if (p[0] === 'entregas') return await telaEntregas({ esc: params.get('esc') || '', mostrar: params.get('mostrar') || 'todas', busca: params.get('busca') || '' });
     if (p[0] === 'escritorios') return await telaEscritorios();
     if (p[0] === 'importacao') return await telaImportacao(params);
+    if (p[0] === 'relatorios') { const esc = await escritorioAtual(params); return esc == null ? undefined : await telaNacional(esc, 'relatorio'); }
     if (p[0] === 'escritorio' && p[1]) return await telaEscritorio(p[1], params.get('aba') || 'empresas');
     if (p[0] === 'empresa' && p[1]) return await telaEmpresa(p[1], params);
     if (p[0] === 'nacional') { params.set('fonte', 'portal'); return go('#/importacao?' + params); }   // endereço antigo
