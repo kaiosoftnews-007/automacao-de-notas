@@ -1,6 +1,6 @@
 import { createClient } from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.49.4/+esm';
-import { SUPABASE_URL, SUPABASE_KEY } from './config.js?v=202612291900';
-import { criarTelaNacional } from './nacional.js?v=202612291900';
+import { SUPABASE_URL, SUPABASE_KEY } from './config.js?v=202612292000';
+import { criarTelaNacional } from './nacional.js?v=202612292000';
 
 const sb = createClient(SUPABASE_URL, SUPABASE_KEY);
 const root = document.getElementById('root');
@@ -913,6 +913,47 @@ function ligarImportacao(id) {
   $$('[data-fonte]').forEach(x => x.onclick = () => { if (x.dataset.fonte !== fonte()) ir(x.dataset.fonte, id); });
   if ($('#impEsc')) $('#impEsc').onchange = e => ir(fonte(), e.target.value);
 }
+const abasSefaz = aba => `<div class="tabs">${[['empresas', 'Notas'], ['downloads', 'Histórico'], ['config', 'Acesso e rotina']].map(([k, l]) => `<button type="button" class="tab ${aba === k ? 'on' : ''}" data-aba="${k}">${l}</button>`).join('')}</div>`;
+const eDF = e => String(e.uf || '').toUpperCase() === 'DF';
+// Janela com formulário. "salvar" recebe o form; se der erro, a janela continua aberta.
+function janelaForm(titulo, corpo, salvar) {
+  const fundo = document.createElement('div'); fundo.className = 'modal-fundo';
+  fundo.innerHTML = `<form class="card modal" role="dialog" aria-modal="true" aria-label="${h(titulo)}"><h2>${h(titulo)}</h2>${corpo}
+    <div style="display:flex;gap:10px;justify-content:flex-end"><button type="button" class="btn" data-fechar>Cancelar</button><button class="btn p">Salvar</button></div></form>`;
+  document.body.appendChild(fundo);
+  const form = fundo.querySelector('form');
+  fundo.querySelector('[data-fechar]').onclick = () => fundo.remove();
+  fundo.onclick = e => { if (e.target === fundo) fundo.remove(); };
+  fundo.onkeydown = e => { if (e.key === 'Escape') fundo.remove(); };
+  form.onsubmit = async e => { e.preventDefault(); const bt = form.querySelector('.btn.p'); bt.disabled = true;
+    try { await salvar(form); fundo.remove(); st.sefaz(); } catch (_) { bt.disabled = false; } };
+  form.querySelector('input,select')?.focus();
+}
+// Login da Sefaz-GO: o padrão do escritório (c.padrao) ou um dos contadores. Mesmas gravações da tela Acesso à Sefaz.
+function editarContador(esc, c) {
+  janelaForm(c.padrao ? 'Login padrão do escritório' : c.id ? 'Editar contador' : 'Novo contador', `
+    ${c.situacao === 'recusada' ? '<div class="msg err">A Sefaz recusou esta senha. Se ela mudou, atualize aqui.</div>' : ''}
+    <label class="f">Nome do contador<input name="nome" ${c.padrao ? '' : 'required'} autocomplete="off" value="${h(c.nome || c.nome_contador)}"></label>
+    <label class="f">CPF<input name="cpf" required inputmode="numeric" autocomplete="off" value="${h(c.cpf)}"></label>
+    <label class="f">${c.senha_secret_id ? 'Nova senha da Sefaz' : 'Senha da Sefaz'}<input name="senha" type="password" autocomplete="new-password" ${c.senha_secret_id ? 'placeholder="Deixe em branco para manter a atual"' : 'required'}></label>
+    <div class="sub">A senha fica criptografada. Depois de salva, ninguém consegue ver, só trocar.</div>`, async f => {
+    const cpf = f.cpf.value.replace(/\D/g, ''), senha = f.senha.value || null, nome = f.nome.value.trim();
+    if (c.padrao) {
+      await q(sb.rpc('salvar_credencial_sefaz', { p_escritorio: esc, p_cpf: cpf, p_senha: senha, p_nome_contador: nome || null }));
+      await q(sb.from('alertas').update({ resolvido_em: new Date().toISOString(), resolvido_por: st.session.user.id }).eq('escritorio_id', esc).eq('acao', 'atualizar_senha').is('resolvido_em', null));
+    } else await q(sb.rpc('salvar_contador', { p_escritorio: esc, p_id: c.id || null, p_nome: nome, p_cpf: cpf, p_senha: senha }));
+    limparCache(); toast('Acesso salvo.');
+  });
+}
+// Qual contador baixa as notas desta empresa.
+function escolherContador(e, conts) {
+  janelaForm('Acesso à Sefaz-GO', `<div class="sub">${h(e.razao_social)}</div>
+    <label class="f">Entrar com o login de<select name="contador"><option value="">Login padrão do escritório</option>${conts.map(c => `<option value="${c.id}" ${c.id === e.contador_id ? 'selected' : ''}>${h(c.nome)}</option>`).join('')}</select></label>
+    <div class="sub">CPF e senha de cada contador ficam na aba Acesso e rotina.</div>`, async f => {
+    await q(sb.from('empresas').update({ contador_id: f.contador.value || null }).eq('id', e.id));
+    limparCache(); toast('Acesso salvo.');
+  });
+}
 // Escritório escolhido: o do endereço, o último usado ou o primeiro da lista.
 async function escritorioAtual(params) {
   const vez = ++st.vez;
@@ -932,6 +973,7 @@ async function telaImportacao(params) {
   }
   if (params.get('fonte') === 'portal') return telaNacional(id, params.get('aba') === 'config' ? 'config' : 'notas');
   if (params.has('f')) (st.fEsc[id] = st.fEsc[id] || { q: '' }).chip = params.get('f');
+  if (params.get('aba') === 'config') return telaRotina(id, null, true);
   return telaSefaz(id, params.get('aba') === 'downloads' ? 'downloads' : 'empresas');
 }
 
@@ -952,7 +994,15 @@ async function telaSefaz(id, aba = 'empresas') {
   const sel = selecao[id] = selecao[id] || new Set();
   const ORD_DL = { Erro: 0, 'Atenção': 1, 'Na fila': 2, 'Não baixado': 3, OK: 4, Desligado: 5, 'Sem IE': 6 };
   const fe = st.fEsc[id] = st.fEsc[id] || { q: '' }; fe.chip = fe.chip || 'todas'; fe.cont = temCont ? fe.cont || '' : '';
-  st.reexibir = () => telaSefaz(id, aba);
+  st.reexibir = st.sefaz = () => telaSefaz(id, aba);
+  const goias = b.empresas.filter(e => e.ie && !eDF(e)), noDF = b.empresas.filter(eDF).length;
+  // Goiás entra com CPF e senha do contador; o DF, com o certificado aberto no Chrome.
+  const celAcesso = e => {
+    if (eDF(e)) return '<span class="pill mu">Certificado (DF)</span><div class="info sub">aberto no Chrome</div>';
+    if (!e.ie) return '—';
+    const c = conts?.find(x => x.id === e.contador_id) || cred, falta = !c?.cpf || !c.senha_secret_id, ruim = c?.situacao === 'recusada';
+    return `<button type="button" class="acesso" data-acesso="${e.id}" title="Clique para mudar o acesso"><span class="pill ${falta ? 'pe' : ruim ? 'er' : 'cont'}">Contador</span><div class="info ${falta || ruim ? 'er-t' : 'sub'}">${falta ? 'falta cadastrar' : ruim ? 'senha recusada' : h(c.nome || c.nome_contador || 'login do escritório')}</div></button>`;
+  };
   // Linha de baixo do nome: o motivo do erro, a etapa do download ou quando terminou
   const infoDl = (e, c, l) => {
     const ds = ['entrada', 'saida'].filter(x => e['baixar_' + x]).map(x => b.dlMap[e.id + x]).filter(Boolean);
@@ -974,8 +1024,10 @@ async function telaSefaz(id, aba = 'empresas') {
       const bx = e.ie || (String(e.uf || '').toUpperCase() === 'DF' ? String(e.cnpj || '').replace(/\D/g, '') : '');   // DF baixa pelo CNPJ
       return `<tr class="click ${c === 'er' ? 'lin-er' : ''}" title="Clique na linha para abrir e editar a empresa" data-href="#/empresa/${e.id}" data-k="${k}" data-sm="${sm ? 1 : 0}" data-c="${e.contador_id || '-'}" data-t="${h(semAcento([e.razao_social, e.codigo, e.ie, e.cnpj, REGIMES[e.regime], nomeCont[e.contador_id]].join(' ')))} ${String(e.cnpj || '').replace(/\D/g, '')} ${String(e.ie || '').replace(/\D/g, '')}">
         <td class="chk-col">${bx ? `<input type="checkbox" class="selEmp" data-ie="${h(bx)}" aria-label="Selecionar ${h(e.razao_social)}" ${sel.has(bx) ? 'checked' : ''}>` : ''}</td><td>${h(e.codigo || '')}</td>
-        <td data-ord="${h(e.razao_social)}"><div style="font-weight:600">${h(e.razao_social)}</div>${infoDl(e, c, l)}</td><td title="CNPJ ${h(e.cnpj || '—')}">${h(e.ie || '—')}${String(e.uf || '').toUpperCase() === 'DF' ? ' <span class="pill cont">DF</span>' : ''}</td>${temCont ? `<td data-ord="${h(nomeCont[e.contador_id] || '')}">${e.contador_id ? `<span class="pill cont">${h(nomeCont[e.contador_id] || '?')}</span>` : '<span class="sub">Escritório</span>'}</td>` : ''}<td>${REGIMES[e.regime] || '—'}</td>
-        <td class="c">${qtd(b, e, 'entrada') ?? '—'}</td><td class="c">${qtd(b, e, 'saida') ?? '—'}</td><td data-ord="${ORD_DL[l] ?? 9}"><span class="pill ${sm ? 'sm' : c}">${sm ? 'Sem mov.' : l}</span></td>
+        <td class="nome" data-ord="${h(e.razao_social)}"><b>${h(e.razao_social)}</b><div class="info sub" title="CNPJ ${h(e.cnpj || '—')}">${e.ie ? 'IE ' + h(e.ie) : 'CNPJ ' + h(e.cnpj || '—')} · ${h(REGIMES[e.regime] || '—')}</div></td>
+        <td data-ord="${eDF(e) ? 'DF' : h(nomeCont[e.contador_id] || '')}">${celAcesso(e)}</td>
+        <td data-ord="${ORD_DL[l] ?? 9}"><span class="pill ${sm ? 'sm' : c}">${sm ? 'Sem movimento' : l}</span>${infoDl(e, c, l)}</td>
+        <td class="c">${qtd(b, e, 'entrada') ?? '—'}</td><td class="c">${qtd(b, e, 'saida') ?? '—'}</td>
         <td><div class="acts">${bx ? `<button type="button" class="btn s ${c === 'er' ? 'p' : ''}" data-baixar-ie="${h(bx)}" title="Baixar só esta empresa">${c === 'er' ? 'Refazer' : 'Baixar'}</button>` : ''}</div></td></tr>`;
     }).join('');
     const chip = (k, nome, qt) => qt || k === 'todas' ? `<button type="button" class="chip ${fe.chip === k ? 'on' : ''}" data-chip="${k}">${nome} <em>${qt}</em></button>` : '';
@@ -984,7 +1036,7 @@ async function telaSefaz(id, aba = 'empresas') {
       ${chip('todas', 'Todas', b.empresas.length)}${chip('erro', '<i class="r"></i>Erro', cont.erro)}${chip('fila', '<i class="y"></i>Na fila', cont.fila)}${chip('nao', '<i class="z"></i>Não baixado', cont.nao)}${chip('atencao', 'Atenção', cont.atencao)}${chip('ok', '<i class="g"></i>OK', cont.ok)}${chip('semmov', 'Sem movimento', cont.semmov)}${chip('fora', 'Sem IE ou desligada', cont.fora)}
       <span class="sub" id="fcont" style="margin-left:auto"></span></div>
     <div class="selbar card" id="selbar" hidden><span id="selqtd"></span><button type="button" class="btn s p" id="baixarSel">Baixar selecionadas</button><button type="button" class="btn s" id="exportarSel">Exportar</button><button type="button" class="btn s" id="limparSel">Limpar</button></div>
-    <div class="card tbl-wrap">${b.empresas.length ? `<table class="tbl" id="tabEmp"><thead><tr><th data-nosort class="chk-col"><input type="checkbox" id="selTodas" title="Selecionar todas as que estão aparecendo" aria-label="Selecionar todas"></th><th>Cód.</th><th>Empresa</th><th>IE</th>${temCont ? '<th>Contador</th>' : ''}<th>Regime</th><th class="c">Entrada</th><th class="c">Saída</th><th>Download</th><th data-nosort></th></tr></thead><tbody>
+    <div class="card tbl-wrap">${b.empresas.length ? `<table class="tbl tnac" id="tabEmp"><thead><tr><th data-nosort class="chk-col"><input type="checkbox" id="selTodas" title="Selecionar todas as que estão aparecendo" aria-label="Selecionar todas"></th><th>Código</th><th>Empresa</th><th>Acesso</th><th>Situação</th><th class="c">Entrada</th><th class="c">Saída</th><th data-nosort></th></tr></thead><tbody>
       ${linhas}
       </tbody></table><div class="empty" id="fvazio" hidden>Nenhuma empresa com esse filtro. <a href="#" id="flimpar">Limpar filtro</a></div>` : `<div class="empty">Nenhuma empresa ainda. <a href="#/empresa/novo?esc=${id}">Cadastre</a> ou importe sua planilha.</div>`}</div>`;
   } else if (aba === 'downloads') {
@@ -996,27 +1048,25 @@ async function telaSefaz(id, aba = 'empresas') {
   }
   const chipErro = 'data-ir-chip="erro" title="Mostrar as empresas com erro"';
   await layout(vez, 'importacao', `${topoImportacao(b.escritorios, id, 'sefaz', `${seletorPc(es, pcs)}
-        <button type="button" class="btn p" id="baixar" title="Baixar as notas de todas as empresas deste escritório">▶ Baixar todas</button>
-        <a class="btn lk" href="#/rotina/${id}">Rotina</a>`)}
-    <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap" class="sub">${pillSefaz(cred?.situacao)} ${cred ? `<span>Contador: CPF ${mascCpf(cred.cpf)}</span>` : ''} <a href="#/acesso?esc=${id}">Alterar acesso</a></div>
+        <button type="button" class="btn p" id="baixar" title="Baixar as notas de todas as empresas deste escritório">▶ Baixar todas</button>`)}
+    ${abasSefaz(aba)}
+    ${goias.some(e => !e.contador_id) && (!cred || cred.situacao === 'recusada') ? `<section class="card run" style="grid-template-columns:1fr auto"><div><div class="t">${cred ? 'A Sefaz recusou a senha do contador' : 'Falta o login do contador'}</div><div class="d">${cred ? 'Atualize a senha para voltar a baixar.' : 'Sem ele, as notas de Goiás não são baixadas.'}</div></div><button type="button" class="btn s p" data-aba="config">Configurar</button></section>` : ''}
     <section class="kpis">
       ${kpi({ ico: 'baixar', cor: D.erro ? 'vm' : D.base && D.ok === D.base ? 'vd' : 'az', l: 'Downloads concluídos', v: D.ok, de: 'de ' + D.base, attrs: `data-ir-chip="${D.erro ? 'erro' : D.fila ? 'fila' : D.nao ? 'nao' : 'ok'}" title="Mostrar ${D.erro ? 'as empresas com erro' : D.fila ? 'as que estão na fila' : D.nao ? 'as que faltam baixar' : 'as concluídas'}"`,
         sub: [[D.erro, 'com erro'], [D.fila, 'na fila'], [D.nao, 'não baixado']].filter(x => x[0]).map(x => x.join(' ')).join(' · ') || 'tudo baixado', pct: D.base ? Math.round(D.ok / D.base * 100) : null })}
       ${kpi({ ico: 'entra', l: 'Notas de entrada', v: ne, sub: 'NF-e e NFC-e' })}
       ${kpi({ ico: 'sai', l: 'Notas de saída', v: ns, sub: 'NF-e e NFC-e' })}
+      ${kpi({ ico: 'troca', cor: 'az', l: 'Login do contador', v: goias.length, sub: noDF ? `Goiás · ${noDF} no DF por certificado` : 'empresas de Goiás' })}
       ${kpi({ ico: 'erro', cor: D.erro ? 'vm' : 'vd', l: 'Empresas com erro', v: D.erro, sub: D.erro ? 'precisam refazer' : 'nenhum erro', attrs: D.erro ? chipErro : '' })}
     </section>
-    <div class="tabs">
-      <button type="button" class="tab ${aba === 'empresas' ? 'on' : ''}" data-aba="empresas">Empresas</button>
-      <button type="button" class="tab ${aba === 'downloads' ? 'on' : ''}" data-aba="downloads">Histórico</button>
-    </div>
     ${corpo}`);
   // A aba e o filtro vão para o endereço: F5 e o botão Voltar do navegador mantêm onde a pessoa estava.
   const endereco = a => { const p = new URLSearchParams({ esc: id }); if (a !== 'empresas') p.set('aba', a); if (fe.chip !== 'todas') p.set('f', fe.chip);
     history.replaceState(null, '', '#/importacao?' + p); };
   ligarImportacao(id);
   $('#comp').onchange = e => { st.comp = e.target.value; telaSefaz(id, aba); };
-  $$('[data-aba]').forEach(t => t.onclick = () => { endereco(t.dataset.aba); telaSefaz(id, t.dataset.aba); });
+  $$('[data-aba]').forEach(t => t.onclick = () => { if (t.dataset.aba === 'config') return go(`#/importacao?esc=${id}&aba=config`); endereco(t.dataset.aba); telaSefaz(id, t.dataset.aba); });
+  $$('[data-acesso]').forEach(x => x.onclick = () => conts?.length ? escolherContador(b.empresas.find(e => e.id === x.dataset.acesso), conts) : editarContador(id, { ...cred, padrao: true }));
   $$('tr.click').forEach(tr => tr.onclick = ev => { if (!ev.target.closest('a,button,input')) go(tr.dataset.href); });
   // Filtro na hora (sem buscar nada de novo): caixa de texto + botões com a contagem
   const filtrar = () => {
@@ -1647,7 +1697,8 @@ async function telaRemovida(params) {
 }
 
 // ---------- rotina ----------
-async function telaRotina(id, execucaoId = null) {
+// naImportacao: a mesma tela como aba "Acesso e rotina" da Importação da Sefaz, com o login do contador junto.
+async function telaRotina(id, execucaoId = null, naImportacao = false) {
   const vez = ++st.vez;
   const execucoes = sb.from('execucoes').select('*').eq('escritorio_id', id);
   const [es, rot, exes, pcs] = await Promise.all([
@@ -1658,15 +1709,27 @@ async function telaRotina(id, execucaoId = null) {
   ]);
   if (!es) return naoEncontrado('Escritório não encontrado', 'Abra a rotina pela página do escritório.');
   const r = rot || { frequencia: 'semanal', dia_mes: 1, dias_semana: [1, 2, 3, 4, 5], horario: '06:00', periodo: 'mes_anterior', pasta_destino: 'C:\\Notas', tentativas: 3, avisar_email: true, resumo_diario: true, avisar_whatsapp: false, ativa: true };
+  const [escs, cred, conts, emps] = naImportacao ? await Promise.all([q(sb.from('escritorios').select('id,nome').order('nome')), q(sb.from('credenciais_sefaz').select('*').eq('escritorio_id', id).maybeSingle()),
+    carregarContadores(id), q(sb.from('empresas').select('codigo,razao_social,ie,uf,pasta,contador_id').eq('escritorio_id', id).eq('ativa', true).order('codigo'))]) : [];
+  if (vez !== st.vez) return;
+  if (naImportacao) { st.sefaz = () => telaRotina(id, execucaoId, true); st.reexibir = null; }   // formulário não se redesenha sozinho
+  const nDF = emps?.filter(eDF).length, deGO = emps?.filter(e => e.ie && !eDF(e)) || [], contaCont = k => deGO.filter(e => (e.contador_id || null) === k).length;
+  const linhaCont = (nome, c, k, qtde) => `<div class="cont-lin"><div><b>${h(nome)}</b><div class="sub">${c?.cpf ? 'CPF ' + mascCpf(c.cpf) + ' · ' : ''}${n(qtde)} ${qtde === 1 ? 'empresa' : 'empresas'}</div></div>${c ? pillContador(c) : '<span class="pill pe">Não cadastrado</span>'}<button type="button" class="btn s ${c ? '' : 'p'}" data-cont="${k}">${c ? 'Editar' : 'Cadastrar'}</button></div>`;
+  const acesso = !naImportacao ? '' : `<section class="card pad" style="display:flex;flex-direction:column;gap:14px"><h2>Acesso à Sefaz</h2>
+      <div class="sub">Goiás entra com o CPF e a senha do contador. Para mudar o contador de uma empresa, clique no acesso dela na aba Notas.</div>
+      <div>${linhaCont(cred?.nome_contador || 'Login padrão do escritório', cred, 'padrao', contaCont(null))}${(conts || []).map(c => linhaCont(c.nome, c, c.id, contaCont(c.id))).join('')}</div>
+      ${conts ? '<div><button type="button" class="btn s" data-cont="novo">+ Novo contador</button></div>' : ''}
+      ${nDF ? `<div class="proxima"><b>Distrito Federal: ${nDF} ${nDF === 1 ? 'empresa' : 'empresas'}.</b> Entra com o certificado digital do escritório, aberto no Chrome do computador que baixa.</div>` : ''}</section>`;
   const ult = exes[0];
   const dls = ult ? await todos(() => sb.from('downloads').select('*, empresas(razao_social,ie)').eq('execucao_id', ult.id).order('empresa_id').order('id')) : [];
   const pc = pcs.find(p => p.id === ult?.pc_id);
   const nomePc = pc?.nome;
   const offline = !!pc && !pcOnline(pc);
   const EXE = { pendente: ['pe', 'Aguardando início'], aguardando_pc: ['pe', 'Aguardando o ' + (nomePc || 'computador escolhido')], rodando: ['pe', offline ? nomePc + ' offline' : nomePc ? 'Em andamento no ' + nomePc : 'Em andamento'], concluida: ['ok', 'Concluída'], com_erros: ['pe', 'Concluída com erros'], falhou: ['er', 'Falhou'] };
-  await layout(vez, 'rotina', `
-    <div class="top"><div><div class="sub"><a href="#/importacao?esc=${id}">Importação</a> / ${h(es.nome)}</div><h1>Rotina automática</h1></div><div class="filters">${seletorPc(es, pcs)}</div></div>
+  await layout(vez, naImportacao ? 'importacao' : 'rotina', `
+    ${naImportacao ? topoImportacao(escs, id, 'sefaz', seletorPc(es, pcs)) + abasSefaz('config') : `<div class="top"><div><div class="sub"><a href="#/importacao?esc=${id}">Importação</a> / ${h(es.nome)}</div><h1>Rotina automática</h1></div><div class="filters">${seletorPc(es, pcs)}</div></div>`}
     <form id="f" class="cols" style="grid-template-columns:1fr 1fr">
+      <div style="display:flex;flex-direction:column;gap:24px">${acesso}
       <section class="card pad" style="display:flex;flex-direction:column;gap:16px">
         <h2>Quando rodar</h2>
         <label class="chk"><input type="checkbox" name="ativa" ${r.ativa ? 'checked' : ''}>Rotina ligada</label>
@@ -1678,11 +1741,12 @@ async function telaRotina(id, execucaoId = null) {
         <div class="g2"><label class="f">Período das notas<select name="periodo"><option value="mes_anterior">Mês anterior</option><option value="mes_atual" ${r.periodo === 'mes_atual' ? 'selected' : ''}>Mês atual</option></select></label>
           <label class="f">Tentativas quando der erro<select name="tentativas">${[1, 2, 3, 5].map(x => `<option ${x === r.tentativas ? 'selected' : ''}>${x}</option>`).join('')}</select></label></div>
         <div class="proxima" id="proxima"></div>
-      </section>
+      </section></div>
       <section class="card pad" style="display:flex;flex-direction:column;gap:14px">
-        <h2>Onde salvar e quem avisar</h2>
+        <div style="display:flex;align-items:center;gap:10px"><h2 style="margin-right:auto">Onde salvar e quem avisar</h2><span id="pdrive"></span></div>
         <label class="f">Pasta mãe (onde ficam as pastas das empresas)<input name="pasta_destino" value="${h(r.pasta_destino)}" placeholder="C:\\Clientes"></label>
-        <div class="sub">Para cada empresa: usa a pasta do cadastro dela; sem pasta no cadastro, procura aqui dentro uma pasta com o código ou o nome da empresa e, se não achar, cria "código - nome". Dentro, cria a pasta do mês (ex.: 102026) com Entrada_102026.zip e Saida_102026.zip.</div>
+        <div class="proxima" id="pex"></div>
+        <div class="sub">Empresa com pasta no cadastro usa a do cadastro. As pastas que já existem são usadas; só o que faltar é criado.</div>
         <label class="chk"><input type="checkbox" name="avisar_email" ${r.avisar_email ? 'checked' : ''}>Avisar por e-mail quando der erro</label>
         <label class="chk"><input type="checkbox" name="resumo_diario" ${r.resumo_diario ? 'checked' : ''}>Resumo diário: empresa, notas de entrada e de saída</label>
         <label class="chk"><input type="checkbox" name="avisar_whatsapp" ${r.avisar_whatsapp ? 'checked' : ''}>Avisar por WhatsApp</label>
@@ -1732,10 +1796,25 @@ async function telaRotina(id, execucaoId = null) {
   $$('[data-freq]').forEach(b => b.onclick = () => { freq = b.dataset.freq; mostrarFreq(); });
   $$('[data-dia]').forEach(bt => bt.onclick = () => { bt.classList.toggle('on'); bt.setAttribute('aria-pressed', bt.classList.contains('on')); proxima(); });
   $('#f').addEventListener('change', proxima);
+  // Mostra o caminho final e se ele cai no Google Drive (a pasta do Drive no computador, ex.: G:\\Meu Drive).
+  const limpa = t => String(t || '').trim().replace(/[\\/]+$/, '');
+  const pintarPasta = () => {
+    const ex = emps?.[0], mae = limpa(ex?.pasta) || limpa($('#f').pasta_destino.value) || '(pasta mãe)', c = compPadrao(), m = c.slice(5, 7) + c.slice(0, 4);
+    const drive = /^[A-Za-z]:[\\/]+(Meu Drive|My Drive)([\\/]|$)/i.test(mae);
+    $('#pex').innerHTML = `<b>Vai ficar assim:</b><br>${h([mae, ex ? `${ex.codigo ? ex.codigo + ' - ' : ''}${ex.razao_social}` : '(empresa)', 'NOTAS', m].join('\\'))}<br><b>Entrada_${m}.zip · Saida_${m}.zip</b>${drive ? '' : '<br>Para ir para o Google Drive, use a pasta dele neste computador, por exemplo G:\\Meu Drive\\CLIENTES.'}`;
+    $('#pdrive').innerHTML = drive ? '<span class="pill ok">Google Drive</span>' : '<span class="pill na">Só no computador</span>';
+  };
+  $('#f').pasta_destino.oninput = pintarPasta; pintarPasta();
+  if (naImportacao) {
+    ligarImportacao(id);
+    $('#comp').onchange = e => { st.comp = e.target.value; };
+    $$('[data-aba]').forEach(x => x.onclick = () => { if (x.dataset.aba !== 'config') go(`#/importacao?esc=${id}${x.dataset.aba === 'downloads' ? '&aba=downloads' : ''}`); });
+    $$('[data-cont]').forEach(x => x.onclick = () => { const k = x.dataset.cont; editarContador(id, k === 'padrao' ? { ...cred, padrao: true } : conts.find(c => c.id === k) || {}); });
+  }
   ligarSeletorPc(id);
   if ($('#pc')) $('#pc').addEventListener('change', proxima);
   mostrarFreq();
-  $('#agora').onclick = async () => { await pedirExecucao(id); telaRotina(id); };
+  $('#agora').onclick = async () => { await pedirExecucao(id); telaRotina(id, null, naImportacao); };
   // 3.13.16: parar a execução. A extensão confere a cada 20 s e para sozinha; o que já baixou fica.
   if ($('#parar')) $('#parar').onclick = async () => {
     if (!(await confirmar('Parar tudo deste escritório?', 'Para a execução que está rodando e as que estão na fila (Goiás e DF). O computador para em até 1 minuto. O que já foi baixado continua na pasta.', 'Parar tudo'))) return;
@@ -1745,7 +1824,7 @@ async function telaRotina(id, execucaoId = null) {
       const ids = (ativas || []).map(x => x.id);
       if (ids.length) await sb.from('downloads').update({ status: 'erro', mensagem: 'Parada pelo painel' }).in('execucao_id', ids).in('status', ['fila', 'processando']);
     } catch (e) { alert('Não consegui parar: ' + (e.message || e)); return; }
-    limparCache(); telaRotina(id, execucaoId);
+    limparCache(); telaRotina(id, execucaoId, naImportacao);
   };
   $('#f').onsubmit = async e => {
     e.preventDefault();

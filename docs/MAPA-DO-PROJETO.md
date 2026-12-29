@@ -68,6 +68,8 @@ automacao-de-notas/
 | Lista de escritórios / editar escritório | `telaEscritorios`, `editarEscritorio` |
 | Importação: topo e troca Sefaz / Portal Nacional | `telaImportacao`, `topoImportacao`, `ligarImportacao` |
 | Importação da Sefaz (empresas, botões Baixar, histórico) | `telaSefaz` |
+| Importação da Sefaz: aba Acesso e rotina (login dos contadores, pasta mãe, horário) | `telaRotina` (com `naImportacao`), `editarContador`, `escolherContador` |
+| Política de privacidade (link informado ao Google) | `web/privacidade.html` |
 | Escritório (cadastro das empresas e usuários) | `telaEscritorio` |
 | Botão **Baixar** / **Baixar agora** (manda para a extensão) | `pedirExecucao` |
 | Cadastro da empresa (IE, pasta mãe, entregas) | `telaEmpresa` |
