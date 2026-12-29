@@ -1,6 +1,6 @@
 import { createClient } from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.49.4/+esm';
-import { SUPABASE_URL, SUPABASE_KEY } from './config.js?v=202612292100';
-import { criarTelaNacional } from './nacional.js?v=202612292100';
+import { SUPABASE_URL, SUPABASE_KEY } from './config.js?v=202612292200';
+import { criarTelaNacional } from './nacional.js?v=202612292200';
 
 const sb = createClient(SUPABASE_URL, SUPABASE_KEY);
 // Toda gravação feita pelo painel joga fora os dados guardados (guardado()), para a tela seguinte vir atualizada.
@@ -1017,6 +1017,49 @@ function editarContador(esc, c) {
     limparCache(); toast('Acesso salvo.');
   });
 }
+// Sefaz DF: certificado do escritório (procuração) ou da própria empresa.
+function escolherAcessoDF(e, comecar = e.acesso_df) {
+  const opcao = (v, t, d) => `<div class="opcao"><label class="chk" style="align-items:flex-start"><input type="radio" name="acesso" value="${v}" ${(comecar || 'escritorio') === v ? 'checked' : ''} style="margin-top:2px"><span><b>${t}</b><div class="sub">${d}</div></span></label></div>`;
+  janelaForm('Acesso à Sefaz DF', `<div class="sub">${h(e.razao_social)} · ${h(e.cnpj)}</div>
+    ${opcao('escritorio', 'Certificado do escritório', 'Para empresa que deu procuração ao escritório no Agênci@Net.')}
+    ${opcao('proprio', 'Certificado da própria empresa', 'Para quem não deu procuração. O certificado precisa estar instalado no Windows do computador que baixa. Ao baixar, você escolhe o certificado numa janela do Chrome.')}`, async f => {
+    await q(sb.from('empresas').update({ acesso_df: f.acesso.value }).eq('id', e.id));
+    limparCache(); toast((e.acesso_df || 'escritorio') !== f.acesso.value ? 'Acesso salvo. Clique em Refazer para baixar com ele.' : 'Acesso salvo.');
+  });
+}
+// Conversa com a extensão deste computador sobre o DF (3.14.0+).
+function extDf(acao, cert) {
+  return new Promise((ok, erro) => {
+    const id = Math.random().toString(36).slice(2);
+    const fim = setTimeout(() => { window.removeEventListener('message', ouvir); erro(new Error('A extensão não respondeu. Aperte F5 e tente de novo.')); }, 8000);
+    function ouvir(ev) {
+      if (ev.source !== window || ev.data?.tipo !== 'automacao-notas:df-resposta' || ev.data.id !== id) return;
+      clearTimeout(fim); window.removeEventListener('message', ouvir);
+      if (ev.data.erro) erro(new Error(ev.data.erro)); else ok(ev.data.ok);
+    }
+    window.addEventListener('message', ouvir);
+    window.postMessage({ tipo: 'automacao-notas:df', acao, cert, id }, location.origin);
+  });
+}
+// Quadro com as empresas do DF que esperam alguém entrar com o certificado delas neste computador.
+async function quadroProprios(escritorioId) {
+  if (!$('#dfprop') || !temExtensaoAqui()) return;
+  const pintar = (titulo, corpo) => { const el = $('#dfprop'); if (el) el.innerHTML = `<section class="card pad" style="display:flex;flex-direction:column;gap:10px"><h2>${titulo}</h2>${corpo}</section>`; };
+  if (cmpVer(document.documentElement.dataset.automacaoNotas, '3.14.0') < 0)
+    return pintar('DF com certificado próprio', '<div class="sub">Para usar o certificado da empresa, atualize a extensão deste computador.</div><div><a class="btn s p lk" href="#/atualizacoes">Atualizar</a></div>');
+  let r; try { r = await extDf('dfProprios'); } catch (e) { return console.warn(e.message); }
+  const lista = r.empresas.filter(x => x.esc === escritorioId).sort((a, b) => b.pedir - a.pedir);
+  if (!lista.length) { if ($('#dfprop')) $('#dfprop').innerHTML = ''; return; }
+  if (!r.anonima) {
+    pintar('DF com certificado próprio: falta um ajuste neste computador', `<div class="sub">Clique no botão, ligue <b>Permitir no modo anônimo</b> na página que abrir e volte aqui. É uma vez só por computador.</div><div style="display:flex;gap:10px"><button type="button" class="btn s p" id="dfconf">Abrir os detalhes da extensão</button><button type="button" class="btn s" id="dfok">Já liguei</button></div>`);
+    if ($('#dfconf')) { $('#dfconf').onclick = () => extDf('dfConfig').catch(e => toast(e.message)); $('#dfok').onclick = () => quadroProprios(escritorioId); }
+    return;
+  }
+  pintar('DF: entre com o certificado de cada empresa', `<div class="sub">Abre uma janela anônima do Chrome. Escolha o certificado da empresa e marque a verificação, se ela pedir. A extensão faz o resto, uma empresa por vez.</div>
+    <div>${lista.map(x => `<div class="cont-lin"><div><b>${h((x.codigo ? x.codigo + ' - ' : '') + x.nome)}</b><div class="sub">${x.pedir ? 'Falta pedir as notas' : `Pedido feito ${haQuanto(x.desde)}. O DF pode levar até 2 dias para liberar; entre de novo para baixar.`}</div></div>
+      ${x.aberta ? '<span class="pill mu">Janela aberta</span>' : ''}<button type="button" class="btn s ${x.pedir && !x.aberta ? 'p' : ''}" data-cert="${h(x.cert)}">${x.aberta ? 'Ir para a janela' : x.pedir ? 'Entrar com o certificado' : 'Ver se liberou'}</button></div>`).join('')}</div>`);
+  $$('[data-cert]').forEach(b => b.onclick = async () => { b.disabled = true; try { await extDf('dfEntrar', b.dataset.cert); } catch (e) { toast(e.message); } b.disabled = false; quadroProprios(escritorioId); });
+}
 // Qual contador baixa as notas desta empresa.
 function escolherContador(e, conts) {
   janelaForm('Acesso à Sefaz-GO', `<div class="sub">${h(e.razao_social)}</div>
@@ -1068,10 +1111,12 @@ async function telaSefaz(id, aba = 'empresas') {
   const sel = selecao[id] = selecao[id] || new Set();
   const ORD_DL = { Erro: 0, 'Atenção': 1, 'Na fila': 2, 'Não baixado': 3, OK: 4, Desligado: 5, 'Sem IE': 6 };
   const fe = st.fEsc[id] = st.fEsc[id] || { q: '' }; fe.chip = fe.chip || 'todas'; fe.cont = temCont ? fe.cont || '' : '';
+  // DF sem procuração, ainda no certificado do escritório: oferece trocar.
+  const semProc = e => eDF(e) && e.acesso_df !== 'proprio' && ['entrada', 'saida'].some(t => { const d = b.dlMap[e.id + t]; return d?.status === 'erro' && /não tem procuração/.test(d.mensagem || ''); });
   const goias = b.empresas.filter(e => e.ie && !eDF(e)), noDF = b.empresas.filter(eDF).length;
   // Goiás entra com CPF e senha do contador; o DF, com o certificado aberto no Chrome.
   const celAcesso = e => {
-    if (eDF(e)) return '<span class="pill mu">Certificado (DF)</span><div class="info sub">aberto no Chrome</div>';
+    if (eDF(e)) return `<button type="button" class="acesso" data-acesso-df="${e.id}" title="Clique para mudar o acesso">${e.acesso_df === 'proprio' ? '<span class="pill mu">Certificado próprio</span><div class="info sub">DF · da empresa</div>' : '<span class="pill cont">Procuração</span><div class="info sub">DF · certificado do escritório</div>'}</button>`;
     if (!e.ie) return '—';
     const c = conts?.find(x => x.id === e.contador_id) || cred, falta = !c?.cpf || !c.senha_secret_id, ruim = c?.situacao === 'recusada';
     return `<button type="button" class="acesso" data-acesso="${e.id}" title="Clique para mudar o acesso"><span class="pill ${falta ? 'pe' : ruim ? 'er' : 'cont'}">Contador</span><div class="info ${falta || ruim ? 'er-t' : 'sub'}">${falta ? 'falta cadastrar' : ruim ? 'senha recusada' : h(c.nome || c.nome_contador || 'login do escritório')}</div></button>`;
@@ -1101,10 +1146,10 @@ async function telaSefaz(id, aba = 'empresas') {
         <td data-ord="${eDF(e) ? 'DF' : h(nomeCont[e.contador_id] || '')}">${celAcesso(e)}</td>
         <td data-ord="${ORD_DL[l] ?? 9}"><span class="pill ${sm ? 'sm' : c}">${sm ? 'Sem movimento' : l}</span>${infoDl(e, c, l)}</td>
         <td class="c">${qtd(b, e, 'entrada') ?? '—'}</td><td class="c">${qtd(b, e, 'saida') ?? '—'}</td>
-        <td><div class="acts">${bx ? `<button type="button" class="btn s ${c === 'er' ? 'p' : ''}" data-baixar-ie="${h(bx)}" title="Baixar só esta empresa">${c === 'er' ? 'Refazer' : 'Baixar'}</button>` : ''}</div></td></tr>`;
+        <td><div class="acts">${semProc(e) ? `<button type="button" class="btn s p" data-acesso-df="${e.id}" data-comecar="proprio">Usar certificado da empresa</button>` : ''}${bx ? `<button type="button" class="btn s ${c === 'er' && !semProc(e) ? 'p' : ''}" data-baixar-ie="${h(bx)}" title="Baixar só esta empresa">${c === 'er' ? 'Refazer' : 'Baixar'}</button>` : ''}</div></td></tr>`;
     }).join('');
     const chip = (k, nome, qt) => qt || k === 'todas' ? `<button type="button" class="chip ${fe.chip === k ? 'on' : ''}" data-chip="${k}">${nome} <em>${qt}</em></button>` : '';
-    corpo = `<div class="chips"><label class="busca" style="flex:0 1 300px;height:38px">${ic('M21 21l-4.3-4.3M11 18a7 7 0 100-14 7 7 0 000 14z')}<input id="fq" type="text" placeholder="Filtrar: nome, código, IE, CNPJ ou regime" value="${h(fe.q)}" autocomplete="off"></label>
+    corpo = `<div id="dfprop"></div><div class="chips"><label class="busca" style="flex:0 1 300px;height:38px">${ic('M21 21l-4.3-4.3M11 18a7 7 0 100-14 7 7 0 000 14z')}<input id="fq" type="text" placeholder="Filtrar: nome, código, IE, CNPJ ou regime" value="${h(fe.q)}" autocomplete="off"></label>
       ${temCont ? `<label class="f cont-f">Contador<select id="fcontador"><option value="">Todos</option>${conts.map(c => `<option value="${c.id}" ${fe.cont === c.id ? 'selected' : ''}>${h(c.nome)}</option>`).join('')}${b.empresas.some(e => !e.contador_id) ? `<option value="-" ${fe.cont === '-' ? 'selected' : ''}>Login do escritório</option>` : ''}</select></label>` : ''}
       ${chip('todas', 'Todas', b.empresas.length)}${chip('erro', '<i class="r"></i>Erro', cont.erro)}${chip('fila', '<i class="y"></i>Na fila', cont.fila)}${chip('nao', '<i class="z"></i>Não baixado', cont.nao)}${chip('atencao', 'Atenção', cont.atencao)}${chip('ok', '<i class="g"></i>OK', cont.ok)}${chip('semmov', 'Sem movimento', cont.semmov)}${chip('fora', 'Sem IE ou desligada', cont.fora)}
       <span class="sub" id="fcont" style="margin-left:auto"></span></div>
@@ -1139,6 +1184,8 @@ async function telaSefaz(id, aba = 'empresas') {
   ligarImportacao(id);
   $('#comp').onchange = e => { st.comp = e.target.value; telaSefaz(id, aba); };
   $$('[data-aba]').forEach(t => t.onclick = () => { if (t.dataset.aba === 'config') return go(`#/importacao?esc=${id}&aba=config`); endereco(t.dataset.aba); telaSefaz(id, t.dataset.aba); });
+  $$('[data-acesso-df]').forEach(x => x.onclick = () => escolherAcessoDF(b.empresas.find(e => e.id === x.dataset.acessoDf), x.dataset.comecar));
+  if (b.empresas.some(e => e.acesso_df === 'proprio')) quadroProprios(id);
   $$('[data-acesso]').forEach(x => x.onclick = () => conts?.length ? escolherContador(b.empresas.find(e => e.id === x.dataset.acesso), conts) : editarContador(id, { ...cred, padrao: true }));
   $$('tr.click').forEach(tr => tr.onclick = ev => { if (!ev.target.closest('a,button,input')) go(tr.dataset.href); });
   // Filtro na hora (sem buscar nada de novo): caixa de texto + botões com a contagem
@@ -1783,16 +1830,16 @@ async function telaRotina(id, execucaoId = null, naImportacao = false) {
   if (!es) return naoEncontrado('Escritório não encontrado', 'Abra a rotina pela página do escritório.');
   const r = rot || { frequencia: 'semanal', dia_mes: 1, dias_semana: [1, 2, 3, 4, 5], horario: '06:00', periodo: 'mes_anterior', pasta_destino: 'C:\\Notas', tentativas: 3, avisar_email: true, resumo_diario: true, avisar_whatsapp: false, ativa: true };
   const [escs, cred, conts, emps] = naImportacao ? await Promise.all([q(sb.from('escritorios').select('id,nome').order('nome')), q(sb.from('credenciais_sefaz').select('*').eq('escritorio_id', id).maybeSingle()),
-    carregarContadores(id), q(sb.from('empresas').select('codigo,razao_social,ie,uf,pasta,contador_id').eq('escritorio_id', id).eq('ativa', true).order('codigo'))]) : [];
+    carregarContadores(id), q(sb.from('empresas').select('codigo,razao_social,ie,uf,pasta,contador_id,acesso_df').eq('escritorio_id', id).eq('ativa', true).order('codigo'))]) : [];
   if (vez !== st.vez) return;
   if (naImportacao) { st.sefaz = () => telaRotina(id, execucaoId, true); st.reexibir = null; }   // formulário não se redesenha sozinho
-  const nDF = emps?.filter(eDF).length, deGO = emps?.filter(e => e.ie && !eDF(e)) || [], contaCont = k => deGO.filter(e => (e.contador_id || null) === k).length;
+  const nProp = emps?.filter(e => eDF(e) && e.acesso_df === 'proprio').length, nDF = emps?.filter(eDF).length, deGO = emps?.filter(e => e.ie && !eDF(e)) || [], contaCont = k => deGO.filter(e => (e.contador_id || null) === k).length;
   const linhaCont = (nome, c, k, qtde) => `<div class="cont-lin"><div><b>${h(nome)}</b><div class="sub">${c?.cpf ? 'CPF ' + mascCpf(c.cpf) + ' · ' : ''}${n(qtde)} ${qtde === 1 ? 'empresa' : 'empresas'}</div></div>${c ? pillContador(c) : '<span class="pill pe">Não cadastrado</span>'}<button type="button" class="btn s ${c ? '' : 'p'}" data-cont="${k}">${c ? 'Editar' : 'Cadastrar'}</button></div>`;
   const acesso = !naImportacao ? '' : `<section class="card pad" style="display:flex;flex-direction:column;gap:14px"><h2>Acesso à Sefaz</h2>
       <div class="sub">Goiás entra com o CPF e a senha do contador. Para mudar o contador de uma empresa, clique no acesso dela na aba Notas.</div>
       <div>${linhaCont(cred?.nome_contador || 'Login padrão do escritório', cred, 'padrao', contaCont(null))}${(conts || []).map(c => linhaCont(c.nome, c, c.id, contaCont(c.id))).join('')}</div>
       ${conts ? '<div><button type="button" class="btn s" data-cont="novo">+ Novo contador</button></div>' : ''}
-      ${nDF ? `<div class="proxima"><b>Distrito Federal: ${nDF} ${nDF === 1 ? 'empresa' : 'empresas'}.</b> Entra com o certificado digital do escritório, aberto no Chrome do computador que baixa.</div>` : ''}</section>`;
+      ${nDF ? `<div class="proxima"><b>Distrito Federal: ${nDF} ${nDF === 1 ? 'empresa' : 'empresas'}.</b> ${nProp ? `${nProp} com certificado próprio, escolhido na hora de baixar; as outras com` : 'Entram com'} o certificado do escritório, aberto no Chrome do computador que baixa.</div>` : ''}</section>`;
   const ult = exes[0];
   const dls = ult ? await todos(() => sb.from('downloads').select('*, empresas(razao_social,ie)').eq('execucao_id', ult.id).order('empresa_id').order('id')) : [];
   const pc = pcs.find(p => p.id === ult?.pc_id);

@@ -69,6 +69,7 @@ automacao-de-notas/
 | Importação: topo e troca Sefaz / Portal Nacional | `telaImportacao`, `topoImportacao`, `ligarImportacao` |
 | Importação da Sefaz (empresas, botões Baixar, histórico) | `telaSefaz` |
 | Importação da Sefaz: aba Acesso e rotina (login dos contadores, pasta mãe, horário) | `telaRotina` (com `naImportacao`), `editarContador`, `escolherContador` |
+| DF: acesso por empresa e quadro do certificado próprio | site: `escolherAcessoDF`, `quadroProprios`, `extDf`; extensão: `background.js` → `entrarProprio`, `propriosDf`, `zipDaJanela` (janela anônima), `offscreen.js` |
 | Política de privacidade (link informado ao Google) | `web/privacidade.html` |
 | Escritório (cadastro das empresas e usuários) | `telaEscritorio` |
 | Botão **Baixar** / **Baixar agora** (manda para a extensão) | `pedirExecucao` |
@@ -125,6 +126,7 @@ automacao-de-notas/
 | `0041_portal_nacional_certificado_proprio.sql` | Certificado por empresa, vencimento (alerta 30 dias antes) e `nacional_resumo` (Impt. Portal) |
 | `0042_portal_nacional_relatorio.sql` | Número, nomes e valores de cada NFS-e, para o relatório |
 | `0043_portal_nacional_drive.sql` | Google Drive: credencial, conta por escritório, fila de envio e arquivos salvos |
+| `0046_acesso_df.sql` | `empresas.acesso_df`: DF pelo certificado do escritório ou da própria empresa |
 | `0045_desempenho_permissoes.sql` | Permissão conferida uma vez por consulta (não por linha) e índices de downloads e alertas |
 | `0031_contadores_por_empresa.sql` | Contadores por empresa (`contadores`, `empresas.contador_id`, senha no Vault) + cadastro do escritório RM CONTABILIDADE |
 

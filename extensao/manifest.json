@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Automação de Notas — Sefaz GO e DF",
-  "version": "3.13.22",
+  "version": "3.14.0",
   "description": "Baixa os XMLs (entrada e saída) no portal da Sefaz GO, empresa por empresa, e registra no painel. A verificação 'Confirme que é humano' nunca é clicada pela extensão.",
   "permissions": [
     "storage",
@@ -10,7 +10,8 @@
     "scripting",
     "tabs",
     "alarms",
-    "cookies"
+    "cookies",
+    "offscreen"
   ],
   "host_permissions": [
     "https://ankmyrxwxaevxmorfedd.supabase.co/*",

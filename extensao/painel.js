@@ -19,6 +19,18 @@ function enviarSessao() {
 enviarSessao();
 setTimeout(enviarSessao, 3000);   // o site pode ainda estar entrando
 
+// 3.14.0: DF com certificado próprio (lista do que falta, abrir a janela, abrir os detalhes da extensão)
+window.addEventListener('message', e => {
+  if (e.source !== window || e.data?.tipo !== 'automacao-notas:df' || !['dfProprios', 'dfEntrar', 'dfConfig'].includes(e.data.acao)) return;
+  const responder = r => window.postMessage({ tipo: 'automacao-notas:df-resposta', id: e.data.id, ...r }, location.origin);
+  try {
+    chrome.runtime.sendMessage({ tipo: e.data.acao, cert: String(e.data.cert || '') }, r => {
+      const erro = chrome.runtime.lastError?.message || r?.erro;
+      responder(erro ? { erro } : { ok: r?.ok });
+    });
+  } catch (_) { /* cópia antiga: a nova responde */ }
+});
+
 // Botão "Atualizar este computador agora" (tela Atualizações do painel)
 window.addEventListener('message', e => {
   if (e.source !== window || e.data?.tipo !== 'automacao-notas:atualizar') return;

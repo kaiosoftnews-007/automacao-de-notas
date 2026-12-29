@@ -1,6 +1,6 @@
 {
-  "versao": "3.13.22",
+  "versao": "3.14.0",
   "mudancas": [
-    "SEFAZ-DF: os ZIPs usam nomes curtos e levam o caminho completo em uma guia separada, evitando que o destino seja cortado. Atualize também o Organizador em Atualizações para recuperar os ZIPs antigos compatíveis."
+    "SEFAZ-DF: empresas sem procuração agora baixam com o certificado próprio, numa janela anônima aberta pelo painel. Para usar, ligue uma vez \"Permitir no modo anônimo\" nos detalhes da extensão."
   ]
 }
