@@ -1,0 +1,5 @@
+# Só declara as funções que a integração GitHub publica no Supabase.
+project_id = "ankmyrxwxaevxmorfedd"
+
+[functions.teste-certificado]
+verify_jwt = false
