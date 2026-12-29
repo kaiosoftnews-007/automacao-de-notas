@@ -80,6 +80,7 @@ automacao-de-notas/
 | Competência padrão e lista de meses | `compPadrao`, `compOpcoes` |
 | Rotas (endereços #/…) | `rota` |
 | Importação do Portal Nacional: notas, acesso (procuração ou certificado próprio), certificados e rotina | `web/nacional.js` |
+| Relatório de NFS-e (contas, tela e PDF) | `web/relatorio-nfse.js`; aba em `web/nacional.js` → `abaRelatorio`; bibliotecas do PDF em `web/vendor/` |
 
 ### Extensão — passo a passo de um download
 | Etapa | Arquivo → função |
@@ -118,6 +119,7 @@ automacao-de-notas/
 | `0039_portal_nacional.sql` | Esquema `nacional`: certificado cifrado, empresas, NFS-e e consultas (só o serviço acessa) |
 | `0040_portal_nacional_fila.sql` | Chaves do Portal Nacional no Vault e disparo da fila a cada minuto (pg_cron + pg_net) |
 | `0041_portal_nacional_certificado_proprio.sql` | Certificado por empresa, vencimento (alerta 30 dias antes) e `nacional_resumo` (Impt. Portal) |
+| `0042_portal_nacional_relatorio.sql` | Número, nomes e valores de cada NFS-e, para o relatório |
 | `0031_contadores_por_empresa.sql` | Contadores por empresa (`contadores`, `empresas.contador_id`, senha no Vault) + cadastro do escritório RM CONTABILIDADE |
 
 Mudança no banco = novo arquivo `0007_….sql` aqui **e** rodar no SQL Editor do Supabase.

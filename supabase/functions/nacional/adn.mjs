@@ -75,7 +75,20 @@ export function dadosNotaAdn(xml, cnpj) {
   return { competencia, prestada: prestador === cnpj, tomada: tomador === cnpj,
     numero: campos.get(`${nota}/nNFSe`)?.trim() || null,
     emissao: campos.get(`${dps}/dhEmi`)?.trim() || campos.get(`${nota}/dhProc`)?.trim() || null,
-    retencoes: retencoesNota(campos, nota, dps) };
+    retencoes: retencoesNota(campos, nota, dps),
+    resumo: resumoNota(campos, nota, dps) };
+}
+
+/** O que o relatório mostra de cada nota. Valores em centavos. */
+function resumoNota(campos, nota, dps) {
+  const txt = (...cs) => cs.map((c) => campos.get(c)?.trim()).find(Boolean)?.replace(/\s+/g, ' ').slice(0, 150) ?? null;
+  const liquido = campos.get(`${nota}/valores/vLiq`)?.trim() ? centavosXml(campos.get(`${nota}/valores/vLiq`)) : null;
+  return {
+    numero: txt(`${nota}/nNFSe`), emissao: txt(`${dps}/dhEmi`, `${nota}/dhProc`),
+    prestador: txt(`${dps}/prest/xNome`, `${nota}/emit/xNome`, `${dps}/prest/CNPJ`, `${dps}/prest/CPF`, `${nota}/emit/CNPJ`),
+    tomador: txt(`${dps}/toma/xNome`, `${dps}/toma/CNPJ`, `${dps}/toma/CPF`),
+    valor: centavosXml(campos.get(`${dps}/valores/vServPrest/vServ`)) || liquido || 0, liquido,
+  };
 }
 
 /** "1234.56" (formato do XML) -> centavos inteiros; vazio ou inválido -> 0. */

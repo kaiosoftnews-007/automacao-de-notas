@@ -1,5 +1,6 @@
 // Portal Nacional (NFS-e): notas de serviço tomadas e prestadas. A busca roda na função do Supabase (supabase/functions/nacional).
-import { NACIONAL_URL } from './config.js?v=202612291600';
+import { NACIONAL_URL } from './config.js?v=202612291700';
+import { resumir, relatorioHtml, gerarPdf, zipar } from './relatorio-nfse.js?v=202612291700';
 
 const SIT = {   // situação: [cor do selo, texto, cor da bolinha]
   importadas: ['ok', 'Com notas', 'g'], sem_movimento: ['sm', 'Sem movimento', 'z'], nao_consultada: ['na', 'Não consultada', 'z'],
@@ -39,6 +40,8 @@ const plural = (x, um, varios) => `${x} ${x === 1 ? um : varios}`;
 export function criarTelaNacional(f) {
   const { sb, st, h, $, $$, q, n, quando, toast, layout, kpi, confirmar, compNome, go, semAcento, topoImportacao, ligarImportacao, limparCache } = f;
   const u = { esc: '', busca: '', chip: 'todas', sel: new Set() };
+  const novoRel = () => ({ sel: null, modelo: 'completo', uf: '', tipo: '', soRetencao: false, porEmpresa: false, busca: '', abertas: new Set() });
+  let rel = novoRel();   // escolhas da aba Relatório
 
   async function chamar(acao, dados = {}, arquivo = false) {
     const { data } = await sb.auth.getSession();
@@ -55,11 +58,21 @@ export function criarTelaNacional(f) {
   }
   const comp = () => st.comp.slice(0, 7);
 
+  function salvar(blob, nome) {
+    const url = URL.createObjectURL(blob), a = document.createElement('a');
+    a.href = url; a.download = nome; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 60000);
+  }
+  // Biblioteca do PDF: só carrega na hora de baixar.
+  const script = src => new Promise((ok, erro) => { const s = document.createElement('script'); s.src = src; s.onload = ok; s.onerror = () => { s.remove(); erro(new Error('Não foi possível carregar o gerador de PDF. Confira a internet e tente de novo.')); }; document.head.appendChild(s); });
+  let pdfP;
+  const carregarPdf = () => (pdfP ??= script('vendor/jspdf-4.2.1.min.js').then(() => script('vendor/jspdf-autotable-5.0.9.min.js')).then(() => window.jspdf.jsPDF).catch(e => { pdfP = null; throw e; }));
+  async function dadosRelatorio() {
+    for (;;) { const r = await chamar('relatorio', { competencia: comp() }); if (!r.continuar) return r.empresas; }
+  }
   async function baixar(acao, dados, nome) {
     try {
       const r = await chamar(acao, { competencia: comp(), ...dados }, true);
-      const url = URL.createObjectURL(await r.blob()), a = document.createElement('a');
-      a.href = url; a.download = nome; a.click(); setTimeout(() => URL.revokeObjectURL(url), 30000);
+      salvar(await r.blob(), nome);
     } catch (e) { toast(e.message); }
   }
   // Uma ação por vez: trava o botão, avisa e redesenha.
@@ -99,17 +112,80 @@ export function criarTelaNacional(f) {
     pagina(0);
   }
 
-  function relatorio(lista, temA1, nomeEsc) {
-    const w = window.open('', '_blank');
-    if (!w) return toast('O navegador bloqueou a janela do relatório. Libere os pop-ups deste site.');
-    w.document.write(`<!doctype html><html lang="pt-BR"><meta charset="utf-8"><title>NFS-e ${comp()} - ${h(nomeEsc)}</title><style>
-      @page{size:A4 landscape;margin:12mm}body{font:12px system-ui,sans-serif;color:#172033}h1{font-size:18px;margin:0}p{color:#5A6678;margin:4px 0 12px}table{width:100%;border-collapse:collapse}
-      th{background:#1F3864;color:#fff;text-align:left}th,td{padding:6px 8px;border-bottom:1px solid #DDE3EA}td.c,th.c{text-align:center}tr{break-inside:avoid}*{print-color-adjust:exact;-webkit-print-color-adjust:exact}</style>
-      <h1>NFS-e do Portal Nacional · ${compNome(st.comp)}</h1><p>${h(nomeEsc)} · ${plural(lista.length, 'empresa', 'empresas')} · emitido em ${new Date().toLocaleString('pt-BR')}</p>
-      <table><thead><tr><th>Código</th><th>Empresa</th><th>CNPJ</th><th>Acesso</th><th>Situação</th><th class="c">Tomadas</th><th class="c">Prestadas</th><th>Retido</th><th>Observação</th></tr></thead><tbody>
-      ${lista.map(e => { const sem = !e.concluida_em; const c = (v, x) => !v && sem ? '—' : v + (x ? ` (${plural(x, 'cancelada', 'canceladas')})` : '');
-        return `<tr><td>${h(e.codigo || '—')}</td><td>${h(e.nome)}</td><td>${h(e.cnpj || '—')}</td><td>${!e.ativa ? '—' : e.acesso === 'proprio' ? 'Certificado próprio' : 'Procuração'}</td><td>${SIT[situacao(e, temA1)][1]}</td><td class="c">${c(e.tomadas, e.tomadas_canceladas)}</td><td class="c">${c(e.prestadas, e.prestadas_canceladas)}</td><td>${e.ret_total ? real(e.ret_total) + '<br>' + partes(retEmpresa(e)) : '—'}</td><td>${h(detalhe(e, temA1) || '—')}</td></tr>`; }).join('')}</tbody></table></html>`);
-    w.document.close(); w.focus(); setTimeout(() => w.print(), 300);
+  // Aba Relatório: aparece na tela conforme a seleção; o PDF sai com o mesmo conteúdo.
+  async function abaRelatorio(vez, topo, ligarTopo, nomeEsc) {
+    let todas;
+    try { todas = await dadosRelatorio(); } catch (e) { if (vez !== st.vez) return; await layout(vez, 'importacao', `${topo()}<section class="card pad"><h2>Não foi possível montar o relatório</h2><div class="sub" style="margin-top:8px">${h(e.message)}</div></section>`); return ligarTopo(); }
+    if (vez !== st.vez) return;
+    const ids = new Set(todas.map(e => e.id));
+    if (rel.sel) { rel.sel = new Set([...rel.sel].filter(id => ids.has(id))); if (!rel.sel.size) rel.sel = null; }
+    const sel = rel.sel ??= new Set(ids);
+    const ufs = [...new Set(todas.map(e => e.uf).filter(Boolean))].sort();
+    if (rel.uf && !ufs.includes(rel.uf)) rel.uf = '';
+    const segs = (nome, atual, ops) => `<div class="seg" role="group">${ops.map(([v, l]) => `<button type="button" data-seg="${nome}" data-v="${v}" class="${String(atual) === v ? 'on' : ''}" aria-pressed="${String(atual) === v}">${l}</button>`).join('')}</div>`;
+    await layout(vez, 'importacao', `${topo()}${!todas.length ? '<section class="card"><div class="empty">Nenhuma empresa habilitada no Portal Nacional. Habilite em Certificados e rotina.</div></section>' : `
+      <section class="card pad rel-filtros"><div class="rel-col"><h2>O que sai no relatório</h2>
+          <div class="f">Conteúdo${segs('modelo', rel.modelo, [['completo', 'Completo'], ['resumo', 'Só o resumo']])}</div>
+          <div class="g2"><label class="f">Estado da empresa<select id="ruf"><option value="">Todos</option>${ufs.map(x => `<option ${x === rel.uf ? 'selected' : ''}>${h(x)}</option>`).join('')}</select></label>
+            <label class="f">Tipo de nota<select id="rtipo"><option value="">Tomadas e prestadas</option><option value="tomadas" ${rel.tipo === 'tomadas' ? 'selected' : ''}>Só tomadas</option><option value="prestadas" ${rel.tipo === 'prestadas' ? 'selected' : ''}>Só prestadas</option></select></label></div>
+          <label class="chk"><input type="checkbox" id="rret" ${rel.soRetencao ? 'checked' : ''}>Só notas com imposto retido</label>
+          <div class="f">Arquivo PDF${segs('porEmpresa', rel.porEmpresa, [['false', 'Um PDF com todas'], ['true', 'Um PDF por empresa']])}</div></div>
+        <div class="rel-col"><div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap"><h2 id="rqtd" style="margin-right:auto"></h2><button type="button" class="btn s" id="rtodas">Todas</button><button type="button" class="btn s" id="rnenhuma">Nenhuma</button></div>
+          <label class="busca" style="height:40px;flex:none"><input id="rq" placeholder="Buscar empresa, código ou CNPJ" aria-label="Buscar empresa" value="${h(rel.busca)}"></label>
+          <div class="rel-lista">${todas.map(e => `<label class="chk" data-remp="${e.id}"><input type="checkbox" value="${e.id}" ${sel.has(e.id) ? 'checked' : ''}><span>${h((e.codigo ? e.codigo + ' - ' : '') + e.nome)}</span><span class="sub">${h(e.uf || '')}</span></label>`).join('')}</div></div></section>
+      <div class="rel-barra"><div><h2>Relatório</h2><div class="sub" id="rsub"></div></div><button type="button" class="btn p" id="rpdf">Baixar PDF</button></div>
+      <div id="rcorpo"></div>`}`);
+    ligarTopo();
+    if (!todas.length) return;
+    let atuais = [];
+    const dig = t => String(t || '').replace(/[.\s/-]/g, '').toLowerCase();
+    const noEstado = e => !rel.uf || e.uf === rel.uf;
+    const pintar = () => {
+      const t = semAcento(rel.busca.trim()), num = dig(rel.busca);
+      for (const l of $$('[data-remp]')) { const e = todas.find(x => x.id === l.dataset.remp); l.hidden = !noEstado(e) || !(!t || semAcento(`${e.codigo || ''} ${e.nome}`).includes(t) || (num && dig(e.cnpj).includes(num))); l.querySelector('input').checked = sel.has(e.id); }
+      const op = { modelo: rel.modelo, soRetencao: rel.soRetencao, tipo: rel.tipo }, dis = todas.filter(noEstado), marc = dis.filter(e => sel.has(e.id));
+      atuais = marc.map(e => ({ ...e, r: resumir(e, op) })).filter(e => !rel.soRetencao || e.r.t.todas.length + e.r.p.todas.length);
+      $('#rqtd').textContent = `Empresas (${marc.length} de ${dis.length})`;
+      $('#rsub').textContent = [nomeEsc, compNome(st.comp), rel.uf && 'estado ' + rel.uf, rel.tipo && 'só ' + rel.tipo, rel.soRetencao && 'só com retenção'].filter(Boolean).join(' · ');
+      $('#rpdf').disabled = !atuais.length; $('#rpdf').textContent = rel.porEmpresa && atuais.length > 1 ? `Baixar ${atuais.length} PDFs (ZIP)` : 'Baixar PDF';
+      $('#rcorpo').innerHTML = atuais.length ? relatorioHtml(atuais, { h, op, abertas: rel.abertas }) : `<section class="card"><div class="empty">${marc.length ? 'Nenhuma nota com imposto retido nas empresas escolhidas.' : 'Escolha pelo menos uma empresa para ver o relatório.'}</div></section>`;
+      $$('[data-rel]').forEach(x => x.ontoggle = () => { x.open ? rel.abertas.add(x.dataset.rel) : rel.abertas.delete(x.dataset.rel); });
+    };
+    $$('[data-seg]').forEach(b => b.onclick = () => { const k = b.dataset.seg; rel[k] = k === 'porEmpresa' ? b.dataset.v === 'true' : b.dataset.v;
+      $$(`[data-seg=${k}]`).forEach(x => { x.classList.toggle('on', x === b); x.setAttribute('aria-pressed', x === b); }); pintar(); });
+    $('#ruf').onchange = e => { rel.uf = e.target.value; pintar(); };
+    $('#rtipo').onchange = e => { rel.tipo = e.target.value; pintar(); };
+    $('#rret').onchange = e => { rel.soRetencao = e.target.checked; pintar(); };
+    $('#rq').oninput = e => { rel.busca = e.target.value; pintar(); };
+    const visiveis = () => $$('[data-remp]').filter(l => !l.hidden).map(l => l.dataset.remp);
+    $('#rtodas').onclick = () => { visiveis().forEach(id => sel.add(id)); pintar(); };
+    $('#rnenhuma').onclick = () => { visiveis().forEach(id => sel.delete(id)); pintar(); };
+    $$('[data-remp] input').forEach(c => c.onchange = () => { c.checked ? sel.add(c.value) : sel.delete(c.value); pintar(); });
+    $('#rpdf').onclick = async ev => {
+      const bt = ev.currentTarget, txt = bt.textContent, lista = atuais, mes = comp();
+      bt.disabled = true; bt.textContent = 'Gerando…';
+      try {
+        const jsPDF = await carregarPdf(), auto = (doc, o) => doc.autoTable(o);
+        const dados = { escritorio: nomeEsc, competencia: compNome(st.comp), uf: rel.uf, emitido: new Date().toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' }).replace(',', '') };
+        const op = { soRetencao: rel.soRetencao, tipo: rel.tipo };
+        const nome = e => `nfse-${mes}-${`${e.codigo ? e.codigo + '-' : ''}${e.nome}`.normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^\w]+/g, '-').replace(/^-|-$/g, '').slice(0, 60)}`;
+        if (lista.length === 1 || !rel.porEmpresa) {
+          const so = lista.length === 1 && rel.modelo !== 'resumo';
+          salvar(gerarPdf(jsPDF, auto, { ...dados, empresas: lista }, { ...op, modelo: so ? 'individual' : rel.modelo }).output('blob'), `${lista.length === 1 ? nome(lista[0]) : 'relatorio-nfse-' + mes}.pdf`);
+        } else {
+          const usados = new Set(), arqs = [];
+          for (const e of lista) {
+            let nm = nome(e); if (usados.has(nm)) nm += '-' + e.id.slice(0, 8); usados.add(nm);
+            arqs.push({ nome: nm + '.pdf', dados: new Uint8Array(gerarPdf(jsPDF, auto, { ...dados, empresas: [e] }, { ...op, modelo: rel.modelo === 'resumo' ? 'resumo' : 'individual' }).output('arraybuffer')) });
+            await new Promise(ok => setTimeout(ok));   // não trava a tela
+          }
+          salvar(zipar(arqs), `relatorios-nfse-${mes}.zip`);
+        }
+        toast('Relatório gerado.');
+      } catch (e) { console.error(e); toast(e.message || 'Não foi possível gerar o PDF.'); }
+      bt.disabled = false; bt.textContent = txt;
+    };
+    pintar();
   }
 
   const lerPfx = async arq => btoa(Array.from(new Uint8Array(await arq.arrayBuffer()), b => String.fromCharCode(b)).join(''));
@@ -173,21 +249,22 @@ export function criarTelaNacional(f) {
     const vez = ++st.vez;
     st.nacional = () => telaNacional(esc, aba);
     const escs = await q(sb.from('escritorios').select('id,nome').order('nome'));
-    if (esc !== u.esc) { u.esc = esc; u.sel.clear(); u.busca = ''; u.chip = 'todas'; }
+    if (esc !== u.esc) { u.esc = esc; u.sel.clear(); u.busca = ''; u.chip = 'todas'; rel = novoRel(); }
     const nomeEsc = escs.find(e => e.id === esc)?.nome || '';
     let p = null, erro = null;
-    if (esc) try { p = await chamar('painel', { competencia: comp() }); } catch (e) { erro = e; }
+    if (esc && aba !== 'relatorio') try { p = await chamar('painel', { competencia: comp() }); } catch (e) { erro = e; }
     if (vez !== st.vez) return;
 
     const topo = (acoes = '') => `${topoImportacao(escs, esc, 'portal', acoes)}
-      <div class="tabs"><button type="button" class="tab ${aba === 'notas' ? 'on' : ''}" data-aba="notas">Notas</button><button type="button" class="tab ${aba === 'config' ? 'on' : ''}" data-aba="config">Certificados e rotina</button></div>`;
+      <div class="tabs"><button type="button" class="tab ${aba === 'notas' ? 'on' : ''}" data-aba="notas">Notas</button><button type="button" class="tab ${aba === 'relatorio' ? 'on' : ''}" data-aba="relatorio">Relatório</button><button type="button" class="tab ${aba === 'config' ? 'on' : ''}" data-aba="config">Certificados e rotina</button></div>`;
     const ligarTopo = () => {
       ligarImportacao(esc);
       $('#comp').onchange = e => { st.comp = e.target.value; u.sel.clear(); st.nacional(); };
-      $$('[data-aba]').forEach(x => x.onclick = () => { if (x.dataset.aba !== aba) go(`#/importacao?fonte=portal&esc=${esc}${x.dataset.aba === 'config' ? '&aba=config' : ''}`); });
+      $$('[data-aba]').forEach(x => x.onclick = () => { if (x.dataset.aba !== aba) go(`#/importacao?fonte=portal&esc=${esc}${x.dataset.aba === 'notas' ? '' : '&aba=' + x.dataset.aba}`); });
     };
 
     st.reexibir = aba === 'notas' ? st.nacional : null;   // formulário não se redesenha sozinho
+    if (aba === 'relatorio' && esc) return abaRelatorio(vez, topo, ligarTopo, nomeEsc);
     if (!p) {
       await layout(vez, 'importacao', `${topo()}<section class="card pad" style="display:flex;flex-direction:column;gap:8px"><h2>${!esc ? 'Nenhum escritório cadastrado' : erro.fora ? 'Portal Nacional fora do ar' : 'Não foi possível abrir'}</h2>
         <div class="sub">${!esc ? 'Cadastre um escritório para começar.' : erro.fora ? 'O painel não conseguiu falar com a busca das NFS-e. A importação da Sefaz funciona normalmente.' : h(erro.message)}</div></section>`);
@@ -248,7 +325,7 @@ export function criarTelaNacional(f) {
     await layout(vez, 'importacao', `${topo(`<button type="button" class="btn p" id="buscar" ${E.some(podeBuscar) ? '' : 'disabled'}>▶ Buscar todas</button>
         <button type="button" class="btn" id="zip" ${com ? '' : 'disabled'}>Baixar ZIP do mês</button>
         <button type="button" class="btn" id="zipc" ${soma('tomadas_canceladas') + soma('prestadas_canceladas') ? '' : 'disabled'}>Cancelamentos</button>
-        <button type="button" class="btn" id="rel" ${E.length ? '' : 'disabled'}>Relatório PDF</button>`)}
+        <button type="button" class="btn" id="rel" ${E.some(e => e.ativa) ? '' : 'disabled'}>Relatório</button>`)}
       ${!E.some(e => e.ativa) || (!p.tem_a1 && proc.length) ? `<section class="card run" style="grid-template-columns:1fr auto"><div><div class="t">${!E.some(e => e.ativa) ? 'Nenhuma empresa habilitada' : 'Falta o certificado A1 deste escritório'}</div><div class="d">${!E.some(e => e.ativa) ? 'Habilite as empresas e cadastre o certificado para buscar as notas.' : 'Sem ele, as empresas por procuração não são buscadas.'}</div></div><button type="button" class="btn s p" data-aba="config">Configurar</button></section>` : ''}
       <section class="kpis">
         ${kpi({ ico: 'ok', cor: com ? 'vd' : 'cz', l: 'Com notas', v: com, de: 'de ' + E.length, attrs: 'data-k="com"', on: u.chip === 'com', sub: 'empresas' })}
@@ -294,7 +371,8 @@ export function criarTelaNacional(f) {
     $('#buscar').onclick = ev => buscar(ev.currentTarget, null);
     $('#zip').onclick = () => baixar('arquivos', {}, `nfse-${comp()}.zip`);
     $('#zipc').onclick = () => baixar('arquivos', { lote: 'cancelamentos' }, `nfse-cancelamentos-${comp()}.zip`);
-    $('#rel').onclick = () => relatorio(visiveis(), p.tem_a1, nomeEsc);
+    // Leva para o relatório as empresas marcadas; sem marcar nenhuma, vão todas.
+    $('#rel').onclick = () => { rel.sel = u.sel.size ? new Set(u.sel) : null; go(`#/importacao?fonte=portal&esc=${esc}&aba=relatorio`); };
     $$('[data-buscar]').forEach(b => b.onclick = () => buscar(b, [b.dataset.buscar]));
     $$('[data-zip]').forEach(b => b.onclick = () => { const e = achar(b.dataset.zip); baixar('arquivos', { empresa: e.id }, `nfse-${e.codigo || String(e.cnpj || '').replace(/\D/g, '')}-${comp()}.zip`); });
     $$('[data-ver]').forEach(b => b.onclick = () => verNotas(achar(b.dataset.id), b.dataset.ver));

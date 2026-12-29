@@ -288,10 +288,10 @@ export function criarNfse({ q, tx, exigir, cifrar, decifrar, moduloLiberado, mon
         }
 
         for (const doc of documentos) {
-          await c.query(`insert into nacional.documentos (company_id, cnpj, nsu, chave, competence, evento, tomada, prestada, xml, erro_leitura, retencoes)
-            values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) on conflict do nothing`,
+          await c.query(`insert into nacional.documentos (company_id, cnpj, nsu, chave, competence, evento, tomada, prestada, xml, erro_leitura, retencoes, resumo)
+            values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) on conflict do nothing`,
           [id, e.cnpj, doc.nsu, doc.chave, doc.competencia ?? null, doc.evento, doc.tomada ?? false, doc.prestada ?? false, doc.xml, doc.erroLeitura ?? null,
-            doc.retencoes ? JSON.stringify(doc.retencoes) : null]);
+            doc.retencoes ? JSON.stringify(doc.retencoes) : null, doc.resumo ? JSON.stringify(doc.resumo) : null]);
         }
         if (!documentos.length) {
           await c.query(`insert into nacional.consultas (company_id, cnpj, competence, concluida_em)
@@ -349,6 +349,48 @@ export function criarNfse({ q, tx, exigir, cifrar, decifrar, moduloLiberado, mon
     } });
   }
 
+  /** Notas da competência, empresa por empresa, para o PDF. Notas antigas sem resumo são lidas aos poucos: a tela chama de novo enquanto "continuar". */
+  async function relatorio(office, d) {
+    const comp = competencia(d);
+    const { rows: ler } = await q(`select x.company_id, x.cnpj, x.nsu, x.xml from nacional.documentos x
+      join nacional.empresas n on n.company_id = x.company_id and n.cnpj = x.cnpj
+      where n.office_id = $1 and x.competence = $2 and x.resumo is null and not x.evento and x.erro_leitura is null limit 400`, [office, comp]);
+    if (ler.length) {
+      const lidas = ler.map((x) => {
+        let resumo = {};
+        try { ({ resumo } = dadosNotaAdn(Buffer.from(x.xml), '')); } catch { /* sem leitura: fica vazio para não tentar sempre */ }
+        return { company_id: x.company_id, cnpj: x.cnpj, nsu: x.nsu, resumo };
+      });
+      await q(`update nacional.documentos x set resumo = l.resumo
+        from jsonb_to_recordset($1::jsonb) as l(company_id uuid, cnpj text, nsu bigint, resumo jsonb)
+        where x.company_id = l.company_id and x.cnpj = l.cnpj and x.nsu = l.nsu`, [JSON.stringify(lidas)]);
+      if (ler.length === 400) return { continuar: true };
+    }
+    const [empresas, notas] = await Promise.all([
+      q(`select c.id, c.razao_social as nome, c.codigo, c.cnpj, c.uf, s.concluida_em,
+          (select count(*)::int from nacional.documentos x where x.company_id = n.company_id and x.cnpj = n.cnpj and not x.evento and x.competence = $2) as recebidas,
+          (select count(*)::int from nacional.documentos x where x.company_id = n.company_id and x.cnpj = n.cnpj and not x.evento and x.erro_leitura is not null) as ilegiveis
+        from public.empresas c join nacional.empresas n on n.company_id = c.id and n.office_id = c.escritorio_id and n.cnpj = ${cnpjSql}
+        left join nacional.consultas s on s.company_id = n.company_id and s.cnpj = n.cnpj and s.competence = $2
+        where c.escritorio_id = $1 and c.ativa and n.ativa order by c.razao_social, c.id`, [office, comp]),
+      q(`select x.company_id, x.tomada, x.prestada, x.resumo, x.retencoes, ${notaCancelada} as cancelada, ${notaEmAnalise} as em_analise
+        from nacional.documentos x join nacional.empresas n on n.company_id = x.company_id and n.cnpj = x.cnpj
+        where n.office_id = $1 and n.ativa and x.competence = $2 and not x.evento and (x.tomada or x.prestada)
+        order by x.company_id, x.nsu`, [office, comp]),
+    ]);
+    const por = new Map(empresas.rows.map((e) => [e.id, { ...e, baixadas: 0, notas: [] }]));
+    for (const x of notas.rows) {
+      const e = por.get(x.company_id);
+      if (!e) continue;
+      e.baixadas++;
+      const { numero, emissao, prestador, tomador, valor, liquido } = x.resumo ?? {};
+      const comum = { numero, emissao, valor: valor ?? 0, liquido, retencoes: x.retencoes, cancelada: x.cancelada, em_analise: x.em_analise };
+      if (x.tomada) e.notas.push({ ...comum, tipo: 'tomadas', parte: prestador });
+      if (x.prestada) e.notas.push({ ...comum, tipo: 'prestadas', parte: tomador });
+    }
+    return { empresas: [...por.values()] };
+  }
+
   async function arquivos(office, d) {
     const comp = competencia(d);
     exigir(!d.empresa || UUID.test(d.empresa), 'Empresa inválida.');
@@ -393,5 +435,5 @@ export function criarNfse({ q, tx, exigir, cifrar, decifrar, moduloLiberado, mon
     return zipResposta(montarZip(itens), cancelamentos ? `nfse-cancelamentos-${comp}.zip` : `nfse-${comp}.zip`);
   }
 
-  return { painel, configurar, empresa, acesso, enfileirar, executar, arquivos, documentos, xml };
+  return { painel, configurar, empresa, acesso, enfileirar, executar, arquivos, documentos, xml, relatorio };
 }

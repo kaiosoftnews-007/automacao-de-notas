@@ -14,7 +14,7 @@ export function criarAtendimento({ q, tx, chaves, origens, usuarioDoToken, emSeg
     ...(consultar && { consultar }),
     moduloLiberado: async (office) => Boolean((await q('select 1 from public.escritorios where id = $1 and ativo', [office])).rows[0]) }))
     .catch((e) => { nfseP = undefined; throw e; }));
-  const ACOES = { painel: 'painel', documentos: 'documentos', configurar: 'configurar', empresa: 'empresa', acesso: 'acesso', buscar: 'enfileirar', arquivos: 'arquivos', xml: 'xml' };
+  const ACOES = { painel: 'painel', documentos: 'documentos', configurar: 'configurar', empresa: 'empresa', acesso: 'acesso', buscar: 'enfileirar', arquivos: 'arquivos', xml: 'xml', relatorio: 'relatorio' };
 
   // Um lote de empresas por chamada (a função tem limite de processamento); sobrando trabalho, chama a si mesma.
   // A trava deixa uma fila só rodando, mesmo que o banco e o painel disparem juntos.

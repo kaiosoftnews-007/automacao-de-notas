@@ -1,6 +1,6 @@
 import { createClient } from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.49.4/+esm';
-import { SUPABASE_URL, SUPABASE_KEY } from './config.js?v=202612291600';
-import { criarTelaNacional } from './nacional.js?v=202612291600';
+import { SUPABASE_URL, SUPABASE_KEY } from './config.js?v=202612291700';
+import { criarTelaNacional } from './nacional.js?v=202612291700';
 
 const sb = createClient(SUPABASE_URL, SUPABASE_KEY);
 const root = document.getElementById('root');
@@ -918,7 +918,7 @@ async function telaImportacao(params) {
   let id = eAdmin() ? params.get('esc') || st.escImp || '' : st.perfil.escritorio_id;
   if (!id) { id = (await q(sb.from('escritorios').select('id').order('nome').limit(1)))[0]?.id || ''; if (vez !== st.vez) return; }
   st.escImp = id;
-  if (params.get('fonte') === 'portal') return telaNacional(id, params.get('aba') === 'config' ? 'config' : 'notas');
+  if (params.get('fonte') === 'portal') return telaNacional(id, ['config', 'relatorio'].includes(params.get('aba')) ? params.get('aba') : 'notas');
   if (params.has('f')) (st.fEsc[id] = st.fEsc[id] || { q: '' }).chip = params.get('f');
   return telaSefaz(id, params.get('aba') === 'downloads' ? 'downloads' : 'empresas');
 }

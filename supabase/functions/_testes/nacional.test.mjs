@@ -32,16 +32,17 @@ test('certificado, fila, notas, cancelamento, ZIP e permissões', { skip: !DB &&
   await q(`do $$ begin create role anon; exception when duplicate_object then null; end $$; do $$ begin create role authenticated; exception when duplicate_object then null; end $$;
     create table public.escritorios (id uuid primary key, nome text, ativo boolean default true);
     create table public.perfis (user_id uuid primary key, papel text, escritorio_id uuid);
-    create table public.empresas (id uuid primary key, escritorio_id uuid references public.escritorios(id), codigo text, razao_social text, cnpj text, ativa boolean default true)`);
+    create table public.empresas (id uuid primary key, escritorio_id uuid references public.escritorios(id), codigo text, razao_social text, cnpj text, ativa boolean default true, uf text default 'GO')`);
   await q(readFileSync(new URL('../../migrations/0039_portal_nacional.sql', import.meta.url), 'utf8'));
   await q(`create table public.alertas (id uuid default gen_random_uuid(), escritorio_id uuid, empresa_id uuid, tipo text, titulo text, detalhe text, acao text);
     create function public.pode_ver(e uuid) returns boolean language sql as 'select true';
     create schema cron; create function cron.schedule(a text, b text, c text) returns bigint language sql as 'select 1::bigint'`);
   await q(readFileSync(new URL('../../migrations/0041_portal_nacional_certificado_proprio.sql', import.meta.url), 'utf8'));
+  await q(readFileSync(new URL('../../migrations/0042_portal_nacional_relatorio.sql', import.meta.url), 'utf8'));
   await q(`insert into escritorios values ('${ESC}','Um',true),('${OUTRO}','Dois',true)`);
   await q(`insert into perfis values ('${ADMIN}','admin',null),('${COMUM}','escritorio','${OUTRO}')`);
   await q(`insert into empresas values ('${E1}','${ESC}','101','ALFA LTDA','11.111.111/0001-11',true),('${E2}','${ESC}','102','BETA LTDA','22.222.222/0001-22',true)`);
-  const lote = [nota(1, chave(1), '99999999000199', CNPJ, '<valores><trib><tribFed><vRetIRRF>15.00</vRetIRRF></tribFed></trib></valores>'), nota(2, chave(2), CNPJ, '99999999000199'), cancel(3, chave(2))];
+  const lote = [nota(1, chave(1), '99999999000199', CNPJ, '<valores><vServPrest><vServ>1000.00</vServ></vServPrest><trib><tribFed><vRetIRRF>15.00</vRetIRRF></tribFed></trib></valores>'), nota(2, chave(2), CNPJ, '99999999000199'), cancel(3, chave(2))];
   const pedidos = [];
   let fundo = [], continuou = 0;
   const atender = criarAtendimento({ q, tx, chaves: async () => ({ cofre: 'x'.repeat(32), fila: 'segredo' }), origens: ['https://painel.teste'],
@@ -97,6 +98,15 @@ test('certificado, fila, notas, cancelamento, ZIP e permissões', { skip: !DB &&
   assert.match(await (await api('xml', { competencia: '2026-11', empresa: E1, chave: chave(1) })).text(), /<nNFSe>1</);
   assert.equal((await api('xml', { competencia: '2026-11', empresa: E1, chave: chave(1), escritorio: OUTRO }, 'comum')).status, 404, 'não vê nota de outro escritório');
 
+  // Relatório: guarda o resumo na busca e lê do XML as notas antigas
+  const rel = await ok('relatorio', { competencia: '2026-11' });
+  assert.deepEqual(rel.empresas.map((e) => [e.nome, e.uf, e.recebidas, e.baixadas, Boolean(e.concluida_em)]), [['ALFA LTDA', 'GO', 2, 2, true], ['BETA LTDA', 'GO', 0, 0, false]]);
+  const tom = rel.empresas[0].notas.find((x) => x.tipo === 'tomadas');
+  assert.deepEqual([tom.numero, tom.parte, tom.valor, tom.retencoes.total, tom.cancelada], ['1', '99999999000199', 100000, 1500, false]);
+  assert.equal(rel.empresas[0].notas.find((x) => x.tipo === 'prestadas').cancelada, true);
+  await q('update nacional.documentos set resumo = null');
+  assert.deepEqual(await ok('relatorio', { competencia: '2026-11' }), rel);
+  assert.equal((await api('relatorio', { competencia: '2026-11' }, 'comum')).status, 403);
   // Certificado da própria empresa
   const cria = (n, cn, dias) => { const x = (...z) => execFileSync('openssl', z, { stdio: 'ignore' });
     x('req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-keyout', `${dir}/k${n}`, '-out', `${dir}/c${n}`, '-subj', `/CN=${cn}`, '-days', String(dias), ...(n === 'san' ? ['-addext', 'subjectAltName=otherName:2.16.76.1.3.3;UTF8:22222222000122'] : []));
