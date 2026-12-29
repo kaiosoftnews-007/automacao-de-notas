@@ -8,6 +8,23 @@ const MAX_RESPOSTA = 24_000_000;
 const pbkdf2 = forge.pkcs5.pbkdf2;
 forge.pkcs5.pbkdf2 = (senha, ...resto) => pbkdf2(forge.util.encodeUtf8(senha), ...resto);
 
+/** CNPJ gravado no e-CNPJ: campo ICP-Brasil 2.16.76.1.3.3 ou o fim do nome ("EMPRESA LTDA:12345678000199"). null em e-CPF. */
+function cnpjDoCertificado(cert) {
+  for (const nome of cert.getExtension('subjectAltName')?.altNames ?? []) {
+    if (nome.type !== 0 || !Array.isArray(nome.value)) continue;
+    try {
+      const [oid, valor] = nome.value;
+      if (forge.asn1.derToOid(oid.value) !== '2.16.76.1.3.3') continue;
+      let v = valor;
+      while (Array.isArray(v.value)) v = v.value[0];
+      const cnpj = String(v.value).trim().toUpperCase();
+      if (/^[0-9A-Z]{12}\d{2}$/.test(cnpj)) return cnpj;
+    } catch { /* campo fora do padrão: tenta o nome */ }
+  }
+  return /:([0-9A-Z]{12}\d{2})$/.exec(String(cert.subject.getField('CN')?.value ?? '').trim().toUpperCase())?.[1] ?? null;
+}
+export const validadeDoPem = (pem) => forge.pki.certificateFromPem(pem).validity.notAfter.toISOString();
+
 /** .pfx/.p12 em base64 + senha -> { key, cert } em PEM (certificado da chave primeiro, depois a cadeia). */
 export function abrirA1(pfxBase64, senha) {
   let chave, certs;
@@ -24,6 +41,7 @@ export function abrirA1(pfxBase64, senha) {
     throw new ErroAdn(`Este certificado A1 venceu em ${titular.validity.notAfter.toLocaleDateString('pt-BR', { timeZone: 'America/Sao_Paulo' })}.`, 'certificado', 60);
   }
   return {
+    validade: titular.validity.notAfter.toISOString(), cnpj: cnpjDoCertificado(titular),
     key: forge.pki.privateKeyInfoToPem(forge.pki.wrapRsaPrivateKey(forge.pki.privateKeyToAsn1(chave))),
     cert: [titular, ...certs.filter((c) => c !== titular)].map((c) => forge.pki.certificateToPem(c)).join(''),
   };

@@ -34,6 +34,10 @@ test('certificado, fila, notas, cancelamento, ZIP e permissões', { skip: !DB &&
     create table public.perfis (user_id uuid primary key, papel text, escritorio_id uuid);
     create table public.empresas (id uuid primary key, escritorio_id uuid references public.escritorios(id), codigo text, razao_social text, cnpj text, ativa boolean default true)`);
   await q(readFileSync(new URL('../../migrations/0039_portal_nacional.sql', import.meta.url), 'utf8'));
+  await q(`create table public.alertas (id uuid default gen_random_uuid(), escritorio_id uuid, empresa_id uuid, tipo text, titulo text, detalhe text, acao text);
+    create function public.pode_ver(e uuid) returns boolean language sql as 'select true';
+    create schema cron; create function cron.schedule(a text, b text, c text) returns bigint language sql as 'select 1::bigint'`);
+  await q(readFileSync(new URL('../../migrations/0041_portal_nacional_certificado_proprio.sql', import.meta.url), 'utf8'));
   await q(`insert into escritorios values ('${ESC}','Um',true),('${OUTRO}','Dois',true)`);
   await q(`insert into perfis values ('${ADMIN}','admin',null),('${COMUM}','escritorio','${OUTRO}')`);
   await q(`insert into empresas values ('${E1}','${ESC}','101','ALFA LTDA','11.111.111/0001-11',true),('${E2}','${ESC}','102','BETA LTDA','22.222.222/0001-22',true)`);
@@ -93,10 +97,39 @@ test('certificado, fila, notas, cancelamento, ZIP e permissões', { skip: !DB &&
   assert.match(await (await api('xml', { competencia: '2026-11', empresa: E1, chave: chave(1) })).text(), /<nNFSe>1</);
   assert.equal((await api('xml', { competencia: '2026-11', empresa: E1, chave: chave(1), escritorio: OUTRO }, 'comum')).status, 404, 'não vê nota de outro escritório');
 
+  // Certificado da própria empresa
+  const cria = (n, cn, dias) => { const x = (...z) => execFileSync('openssl', z, { stdio: 'ignore' });
+    x('req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-keyout', `${dir}/k${n}`, '-out', `${dir}/c${n}`, '-subj', `/CN=${cn}`, '-days', String(dias), ...(n === 'san' ? ['-addext', 'subjectAltName=otherName:2.16.76.1.3.3;UTF8:22222222000122'] : []));
+    x('pkcs12', '-export', '-inkey', `${dir}/k${n}`, '-in', `${dir}/c${n}`, '-out', `${dir}/p${n}`, '-passout', 'pass:s'); return readFileSync(`${dir}/p${n}`).toString('base64'); };
+  const mens = async (d) => (await (await api('acesso', { empresa: E2, acesso: 'proprio', senha: 's', ...d })).json()).erro;
+  assert.match(await mens({ pfx: cria('cpf', 'FULANO', 40) }), /e-CNPJ/);
+  assert.match(await mens({ pfx: cria('outro', 'OUTRA LTDA:33333333000133', 40) }), /outro CNPJ/);
+  const seu = cria('san', 'BETA LTDA', 10);
+  assert.ok((await ok('acesso', { empresa: E2, acesso: 'proprio', pfx: seu, senha: 's', conferir: true })).validade);
+  assert.equal((await ok('painel', { competencia: '2026-11' })).empresas[1].acesso, 'procuracao', 'conferir não grava');
+  await ok('acesso', { empresa: E2, acesso: 'proprio', pfx: seu, senha: 's' });
+  let beta = (await ok('painel', { competencia: '2026-11' })).empresas[1];
+  assert.deepEqual([beta.acesso, beta.tem_a1, beta.status], ['proprio', true, 'nao_consultada']); assert.ok(beta.a1_validade);
+  await ok('acesso', { empresa: E2, acesso: 'proprio', pfx: cria('fil', 'BETA LTDA:22222222000200', 10), senha: 's' });
+  await q('select nacional.avisar_vencimentos()'); await q('select nacional.avisar_vencimentos()');
+  assert.deepEqual((await q('select tipo, empresa_id from alertas order by empresa_id nulls last')).rows, [{ tipo: 'aviso', empresa_id: E2 }, { tipo: 'aviso', empresa_id: null }], 'um alerta por certificado');
+  assert.deepEqual((await q("select empresa_id, status, tomadas from public.nacional_resumo('2026-11-01') order by empresa_id")).rows.map((x) => [x.status, x.tomadas]), [['ok', 1], ['pendente', 0]]);
+  assert.equal((await q("select status from public.nacional_resumo(date_trunc('month', now())::date) where empresa_id = $1", [E1])).rows[0].status, 'pendente', 'mês ainda aberto não fica pronto');
+
   await ok('configurar', { diaria: true, frequencia: 'mensal', dia_mes: 1, horario: '08:00' });
   const ag = (await q(`select to_char(proxima_busca at time zone 'America/Sao_Paulo','DD HH24:MI') d from nacional.empresas where company_id = '${E1}'`)).rows[0].d;
   assert.equal(ag, '01 08:00');
   await ok('configurar', { remover: true });
+  assert.equal((await q('select diaria from nacional.acesso')).rows[0].diaria, true, 'rotina segue para quem tem certificado próprio');
+  assert.equal((await ok('buscar', { empresas: null, competencia: '2026-11' })).novos, 1, 'só a que tem certificado próprio');
+  pedidos.length = 0; await executar();
+  beta = (await ok('painel', { competencia: '2026-11' })).empresas[1];
+  assert.deepEqual([pedidos[0][0], beta.status], ['22222222000122', 'certificado']); assert.match(beta.mensagem, /não aceitou este certificado/);
+  await ok('acesso', { empresa: E2, acesso: 'procuracao' });
+  assert.equal((await q("select a1_cifrado from nacional.empresas where company_id = $1", [E2])).rows[0].a1_cifrado, null, 'voltar para procuração apaga o certificado');
+  assert.equal((await api('buscar', { empresas: null, competencia: '2026-11' })).status, 400);
+  await q('update public.empresas set escritorio_id = $1 where id = $2', [OUTRO, E2]);
+  assert.equal((await q('select office_id from nacional.empresas where company_id = $1', [E2])).rows[0].office_id, OUTRO);
   assert.equal((await q('select a1_cifrado from nacional.acesso')).rows[0].a1_cifrado, null);
   await assert.rejects(tx(async (c) => { await c.query('set local role authenticated'); await c.query('select * from nacional.documentos'); }), /permission denied/);
 });

@@ -1,15 +1,17 @@
 import { createClient } from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.49.4/+esm';
-import { SUPABASE_URL, SUPABASE_KEY } from './config.js?v=202612291530';
-import { criarTelaNacional } from './nacional.js?v=202612291530';
+import { SUPABASE_URL, SUPABASE_KEY } from './config.js?v=202612291600';
+import { criarTelaNacional } from './nacional.js?v=202612291600';
 
 const sb = createClient(SUPABASE_URL, SUPABASE_KEY);
 const root = document.getElementById('root');
 
 // ---------- constantes ----------
 const OBRIG = [
-  ['impt_nfs', 'Impt. NFs'], ['apuracao', 'Apuração'], ['pgdas', 'PGDAS'],
+  ['impt_nfs', 'Impt. Sefaz'], ['impt_nacional', 'Impt. Portal'], ['apuracao', 'Apuração'], ['pgdas', 'PGDAS'],
   ['efd_icms_ipi', 'EFD ICMS IPI'], ['efd_contrib', 'EFD Contrib.'], ['mit', 'MIT'], ['efd_reinf', 'EFD Reinf'],
 ];
+// Impt. Portal não vem do cadastro: vale para as empresas habilitadas no Portal Nacional.
+const OBRIG_CAD = OBRIG.filter(([k]) => k !== 'impt_nacional');
 const REGIMES = { simples: 'Simples', presumido: 'Presumido', real: 'Real', mei: 'MEI', outro: 'Outro' };
 const ST_ENT = { ok: ['ok', 'OK'], pendente: ['pe', 'Pend.'], atrasado: ['er', 'Atraso'], na: ['na', '—'], semmov: ['sm', 'Sem mov.'] };
 const CICLO = { pendente: 'ok', ok: 'na', na: 'atrasado', atrasado: 'pendente', semmov: 'ok' };
@@ -178,9 +180,9 @@ function mostrarCarregando() {
 
 const ic = d => `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${d}"/></svg>`;
 const ICO = {
-  painel: 'M3 12l9-8 9 8M5 10v10h14V10', entregas: 'M5 12l4 4 10-10', escritorios: 'M4 21V5h10v16M14 9h6v12M8 9h2M8 13h2M8 17h2',
+  painel: 'M3 12l9-8 9 8M5 10v10h14V10', entregas: 'M4 6h16v14H4zM4 10h16M8 3v4M16 3v4', escritorios: 'M4 21V5h10v16M14 9h6v12M8 9h2M8 13h2M8 17h2',
   alertas: 'M12 3l9 16H3zM12 10v4M12 17h.01', acesso: 'M7 11V7a5 5 0 0110 0v4M5 11h14v10H5z', atualizacoes: 'M12 3v12M7 10l5 5 5-5M4 21h16',
-  rotina: 'M12 7v5l3 2M12 3a9 9 0 100 18 9 9 0 000-18z', nacional: 'M14 3H6v18h12V7zM14 3v4h4M9 13h6M9 17h6',
+  rotina: 'M12 7v5l3 2M12 3a9 9 0 100 18 9 9 0 000-18z', importacao: 'M12 3v11M8 10l4 4 4-4M4 14v6h16v-6',
 };
 const haQuanto = t => {
   if (!t) return '—';
@@ -198,9 +200,9 @@ async function layout(vez, ativo, conteudo) {
   const atrasados = m.principal ? pcs.filter(p => desatualizado(p, m.principal)).length : 0;
   const parados = pcs.filter(p => p.verificacao_desde && pcOnline(p));
   const itens = eAdmin()
-    ? [['#/', 'Painel geral', 'painel'], ['#/entregas', 'Visão de entregas', 'entregas'], ['#/escritorios', 'Escritórios', 'escritorios'], ['#/nacional', 'Portal Nacional', 'nacional'],
+    ? [['#/', 'Painel geral', 'painel'], ['#/importacao', 'Importação', 'importacao'], ['#/entregas', 'Atividades mensais', 'entregas'], ['#/escritorios', 'Escritórios', 'escritorios'],
        ['#/alertas', 'Alertas', 'alertas'], ['#/acesso', 'Acesso à Sefaz', 'acesso'], ['#/atualizacoes', 'Atualizações', 'atualizacoes']]
-    : [['#/escritorio/' + st.perfil.escritorio_id, 'Meu escritório', 'escritorios'], ['#/entregas', 'Entregas', 'entregas'], ['#/nacional', 'Portal Nacional', 'nacional'],
+    : [['#/importacao', 'Importação', 'importacao'], ['#/entregas', 'Atividades mensais', 'entregas'], ['#/escritorio/' + st.perfil.escritorio_id, 'Meu escritório', 'escritorios'],
        ['#/alertas', 'Alertas', 'alertas'], ['#/acesso', 'Acesso à Sefaz', 'acesso'], ['#/rotina/' + st.perfil.escritorio_id, 'Rotina automática', 'rotina']];
   st.itensMenu = itens;
   const estadoPc = p => !pcOnline(p) ? 'offline' : p.verificacao_desde ? 'verificação' :
@@ -353,11 +355,11 @@ function abrirAjuda() {
   fundo.innerHTML = `<div class="card modal" role="dialog" aria-modal="true" style="max-width:560px"><h2 style="font-size:18px">Como usar o painel</h2>
     <div class="ajuda">
       <p><b>Buscar:</b> aperte <kbd>Ctrl</kbd> + <kbd>K</kbd> (ou <kbd>/</kbd>) em qualquer tela e digite o nome, o código, o CNPJ ou a IE da empresa.</p>
-      <p><b>Ao vivo:</b> Painel geral, escritório, entregas e alertas se atualizam sozinhos a cada 30 segundos. Clique em "Ao vivo" para atualizar na hora.</p>
+      <p><b>Ao vivo:</b> Painel geral, importação, atividades e alertas se atualizam sozinhos a cada 30 segundos. Clique em "Ao vivo" para atualizar na hora.</p>
       <p><b>Cartões:</b> clique num cartão de número para abrir a lista só com aquelas empresas.</p>
       <p><b>Cores do download:</b> <span class="pill ok">OK</span> ZIP na pasta · <span class="pill pe">Na fila</span> pedido feito, esperando · <span class="pill pe">Atenção</span> um lado veio sem notas · <span class="pill er">Erro</span> precisa refazer · <span class="pill na">Não baixado</span> ainda não pedido.</p>
-      <p><b>Entregas:</b> clique no quadradinho da obrigação para trocar: Pendente → OK → N/A → Atraso. Impt. NFs se marca sozinha pelo download.</p>
-      <p><b>Várias empresas:</b> marque as caixinhas na tela do escritório para baixar, marcar entrega ou exportar só as escolhidas.</p>
+      <p><b>Atividades mensais:</b> clique no quadradinho da obrigação para trocar: Pendente → OK → N/A → Atraso. Impt. Sefaz e Impt. Portal se marcam sozinhas pela importação.</p>
+      <p><b>Várias empresas:</b> marque as caixinhas na Importação para baixar ou exportar só as escolhidas, e nas Atividades mensais para marcar todas de uma vez.</p>
       <p><b>Tabelas:</b> clique no título de uma coluna para ordenar; clique de novo para inverter.</p>
     </div>
     <div style="display:flex;justify-content:flex-end"><button type="button" class="btn p" id="mok">Entendi</button></div></div>`;
@@ -387,12 +389,13 @@ function ligarAlertas(depois) {
   });
   $$('[data-acao]').forEach(bt => bt.onclick = async () => {
     if (bt.dataset.acao === 'atualizar_senha') return go('#/acesso?esc=' + bt.dataset.esc + '&cont=padrao');
+    if (bt.dataset.acao === 'certificado_a1') return go('#/importacao?fonte=portal&esc=' + bt.dataset.esc + '&aba=config');
     await pedirExecucao(bt.dataset.esc);
     await q(sb.from('alertas').update({ resolvido_em: new Date().toISOString(), resolvido_por: st.session.user.id }).eq('id', bt.dataset.id));
     carregarMenu(true); depois();
   });
 }
-const ACAO_ALERTA = { atualizar_senha: 'Atualizar senha', tentar_de_novo: 'Tentar de novo', baixar_novas: 'Baixar as novas' };
+const ACAO_ALERTA = { atualizar_senha: 'Atualizar senha', tentar_de_novo: 'Tentar de novo', baixar_novas: 'Baixar as novas', certificado_a1: 'Ver certificado' };
 
 // ---------- ordenar tabelas clicando no título da coluna ----------
 // Vale para toda tabela do painel (menos as agrupadas, como a Visão de entregas). Clicar de novo inverte.
@@ -497,26 +500,37 @@ function carregarBase(escritorioId) {
   p.catch(() => st.cache.delete(k));
   return p;
 }
+// Situação do Portal Nacional na competência, por empresa habilitada: ok, semmov ou pendente. Se falhar, o resto do painel segue.
+async function resumoNacional() {
+  const mapa = {};
+  for (let de = 0; ; de += 1000) {
+    const { data, error } = await sb.rpc('nacional_resumo', { p_competencia: st.comp }).order('empresa_id').range(de, de + 999);
+    if (error) { console.error(error); return mapa; }
+    for (const x of data) mapa[x.empresa_id] = x.status;
+    if (data.length < 1000) return mapa;
+  }
+}
 async function buscarBase(escritorioId) {
   const doEsc = c => escritorioId ? c.eq('escritorio_id', escritorioId) : c;
   const emp = () => doEsc(sb.from('empresas').select('*').eq('ativa', true)).order('razao_social').order('id');
   const dl = () => doEsc(sb.from('downloads').select('empresa_id,tipo,status,qtd_notas,mensagem,atualizado_em').eq('competencia', st.comp)).order('atualizado_em').order('id');
-  const [escritorios, empresas, downloads, entregas] = await Promise.all([
+  const [escritorios, empresas, downloads, entregas, nacional] = await Promise.all([
     q(sb.from('escritorios').select('*').order('nome')),
     todos(emp), todos(dl),
     todos(() => sb.from('entregas').select('empresa_id,obrigacao,status').eq('competencia', st.comp).order('empresa_id').order('obrigacao')),
+    resumoNacional(),
   ]);
   // último download de cada empresa/tipo
   const dlMap = {};
   for (const d of downloads) dlMap[d.empresa_id + d.tipo] = d;
   const entMap = {};
   for (const e of entregas) entMap[e.empresa_id + e.obrigacao] = e.status;
-  return { escritorios, empresas, dlMap, entMap };
+  return { escritorios, empresas, dlMap, entMap, nacional };
 }
 // Sem movimento: o download da competência terminou sem notas.
 const semMov = (b, emp, tipo) => { const d = b.dlMap[emp.id + tipo]; return !!d && (d.status === 'sem_notas' || (d.status === 'concluido' && !d.qtd_notas)); };
 const semMovTudo = (b, emp) => { const t = ['entrada', 'saida'].filter(x => emp['baixar_' + x]); return !!t.length && t.every(x => semMov(b, emp, x)); };
-// Impt. NFs automática (enquanto ninguém marcou na mão), pelo download da competência:
+// Impt. Sefaz automática (enquanto ninguém marcou na mão), pelo download da competência:
 //   entrada e saída sem notas → "Sem mov."; download confirmado com notas em pelo menos um lado → OK;
 //   algum lado com erro, na fila ou ainda não baixado → Pend.
 function statusImpt(b, emp) {
@@ -524,7 +538,10 @@ function statusImpt(b, emp) {
   if (!lados.length || lados.some(d => !d || !['concluido', 'sem_notas'].includes(d.status))) return 'pendente';
   return semMovTudo(b, emp) ? 'semmov' : 'ok';
 }
-const statusEnt = (b, emp, ob) => b.entMap[emp.id + ob] || (!emp.obrigacoes.includes(ob) ? 'na' : ob === 'impt_nfs' ? statusImpt(b, emp) : 'pendente');
+const ehDF = e => String(e.uf || '').toUpperCase() === 'DF';
+const baixaSefaz = e => !!e.ie || ehDF(e);   // sem IE (só serviço) não tem nota na Sefaz; o DF baixa pelo CNPJ
+const temOb = (b, emp, ob) => ob === 'impt_nacional' ? emp.id in b.nacional : emp.obrigacoes.includes(ob) && (ob !== 'impt_nfs' || baixaSefaz(emp));
+const statusEnt = (b, emp, ob) => b.entMap[emp.id + ob] || (!temOb(b, emp, ob) ? 'na' : ob === 'impt_nfs' ? statusImpt(b, emp) : ob === 'impt_nacional' ? b.nacional[emp.id] : 'pendente');
 function statusDownload(b, emp) {
   if (!emp.ie && String(emp.uf || '').toUpperCase() !== 'DF') return ['na', 'Sem IE'];   // DF baixa pelo CNPJ, não tem IE
   const e = b.dlMap[emp.id + 'entrada'], s = b.dlMap[emp.id + 'saida'];
@@ -654,7 +671,7 @@ function animarNumeros() {
 const dica = t => `<span class="q" tabindex="0" data-dica="${h(t)}">?</span>`;
 async function telaPainel() {
   const vez = ++st.vez;
-  if (!eAdmin()) return go('#/escritorio/' + st.perfil.escritorio_id);
+  if (!eAdmin()) return go('#/importacao');
   st.reexibir = telaPainel;
   const [b, alertas, creds] = await Promise.all([
     carregarBase(),
@@ -694,15 +711,15 @@ async function telaPainel() {
         extra: `<svg class="ring" width="54" height="54" aria-hidden="true"><circle cx="27" cy="27" r="22" fill="none" stroke="var(--line)" stroke-width="7"/><circle class="arco" cx="27" cy="27" r="22" fill="none" stroke="var(--ok)" stroke-width="7" stroke-linecap="round" stroke-dasharray="${arco.toFixed(1)} ${C.toFixed(1)}" transform="rotate(-90 27 27)"/></svg>` })}
       ${kpi({ ico: 'notas', cor: 'az', l: 'Notas baixadas', v: totE + totS, sub: `<span class="duo"><i class="le"></i>${n(totE)} entrada <i class="ls"></i>${n(totS)} saída</span>`,
         extra: `<div class="kbar duo"><span class="le" style="width:${pct(totE, totE + totS)}%"></span><span class="ls" style="width:${pct(totS, totE + totS)}%"></span></div>` })}
-      ${kpi({ ico: 'ok', cor: b.empresas.length && T.emDia === b.empresas.length ? 'vd' : 'am', l: 'Entregas em dia', v: T.emDia, de: 'de ' + b.empresas.length, href: '#/entregas?mostrar=pendencia', d: 'Empresas sem nenhuma obrigação pendente ou atrasada nesta competência.',
+      ${kpi({ ico: 'ok', cor: b.empresas.length && T.emDia === b.empresas.length ? 'vd' : 'am', l: 'Atividades em dia', v: T.emDia, de: 'de ' + b.empresas.length, href: '#/entregas?mostrar=pendencia', d: 'Empresas sem nenhuma obrigação pendente ou atrasada nesta competência.',
         sub: b.empresas.length - T.emDia ? `${b.empresas.length - T.emDia} com pendência` : 'tudo em dia', pct: pct(T.emDia, b.empresas.length) })}
       ${kpi({ ico: 'erro', cor: T.erro ? 'vm' : 'vd', l: 'Empresas com erro', v: T.erro, href: '#/entregas?mostrar=erro', sub: T.erro ? 'precisam refazer' : 'nenhum erro', pct: T.erro ? pct(T.erro, T.base) : null })}
     </section>
     <section class="cols" style="grid-template-columns:2.9fr 1fr">
       <div class="card tbl-wrap">
         <div class="pad" style="padding-bottom:8px;display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap"><h2>Escritórios</h2><div class="leg"><i class="g"></i>ok <i class="y"></i>na fila <i class="r"></i>erro <i class="z"></i>não baixado</div></div>
-        ${porEsc.length ? `<table class="tbl"><thead><tr><th>Escritório</th><th class="c">Empresas</th><th>Downloads</th><th>Entregas</th><th data-nosort></th></tr></thead><tbody>
-        ${porEsc.map(r => `<tr class="click" data-href="#/escritorio/${r.es.id}"><td><a href="#/escritorio/${r.es.id}" style="font-weight:600">${h(r.es.nome)}</a><div class="sub">Sefaz: ${{ ok: 'funcionando', recusada: 'senha recusada', erro: 'erro', nao_testado: 'não testado' }[sit[r.es.id]] || 'não cadastrado'}</div></td>
+        ${porEsc.length ? `<table class="tbl"><thead><tr><th>Escritório</th><th class="c">Empresas</th><th>Downloads</th><th>Atividades</th><th data-nosort></th></tr></thead><tbody>
+        ${porEsc.map(r => `<tr class="click" data-href="#/importacao?esc=${r.es.id}"><td><a href="#/importacao?esc=${r.es.id}" style="font-weight:600">${h(r.es.nome)}</a><div class="sub">Sefaz: ${{ ok: 'funcionando', recusada: 'senha recusada', erro: 'erro', nao_testado: 'não testado' }[sit[r.es.id]] || 'não cadastrado'}</div></td>
           <td class="c" title="${n(r.ne)} notas de entrada · ${n(r.ns)} de saída">${r.emps.length}</td>
           <td data-ord="${r.erro * 1e6 + r.fila * 1e3 + r.nao}"><div class="seg3" style="width:120px" title="${r.ok} ok · ${r.fila} na fila · ${r.erro} com erro · ${r.nao} não baixado"><b class="g" style="width:${pct(r.ok, r.base)}%"></b><b class="y" style="width:${pct(r.fila, r.base)}%"></b><b class="r" style="width:${pct(r.erro, r.base)}%"></b></div><div class="leg">${[[r.ok, 'ok'], [r.fila, 'na fila'], [r.erro, 'erro'], [r.nao, 'não baixado']].filter(x => x[0]).map(x => x.join(' ')).join(' · ') || 'nenhuma empresa com IE'}</div></td>
           <td data-ord="${pct(r.emDia, r.emps.length)}"><span class="bar" style="width:56px"><span style="width:${pct(r.emDia, r.emps.length)}%"></span></span> ${r.emDia} de ${r.emps.length}</td>
@@ -732,6 +749,7 @@ async function telaPainel() {
 }
 
 // ---------- visão de entregas ----------
+const selAtiv = new Set();   // empresas marcadas nas Atividades mensais
 async function telaEntregas(filtro = { esc: '', mostrar: 'todas', busca: '' }) {
   const vez = ++st.vez;
   st.reexibir = () => telaEntregas(filtro);
@@ -769,29 +787,27 @@ async function telaEntregas(filtro = { esc: '', mostrar: 'todas', busca: '' }) {
     const emps = todas.filter(visivel);
     if (!emps.length) return '';
     const emDia = todas.filter(e => OBRIG.every(([k]) => !['pendente', 'atrasado'].includes(statusEnt(b, e, k)))).length;
-    return `<tr class="grp"><td colspan="4">${h(es.nome)} · ${todas.length} empresas</td><td colspan="${OBRIG.length}" style="text-align:right"><span class="bar"><span style="width:${todas.length ? Math.round(emDia / todas.length * 100) : 0}%"></span></span> ${emDia} de ${todas.length} em dia</td></tr>` +
+    return `<tr class="grp"><td colspan="3">${h(es.nome)} · ${todas.length} empresas</td><td colspan="${OBRIG.length}" style="text-align:right"><span class="bar"><span style="width:${todas.length ? Math.round(emDia / todas.length * 100) : 0}%"></span></span> ${emDia} de ${todas.length} em dia</td></tr>` +
       emps.map(e => {
-        const [dc, dl] = statusDownload(b, e);
-        const qe = qtd(b, e, 'entrada'), qs = qtd(b, e, 'saida');
-        return `<tr><td><a href="#/empresa/${e.id}">${h(e.razao_social)}</a></td><td>${REGIMES[e.regime] || '—'}</td>
-          <td class="c">${qe == null && qs == null ? '—' : `${qe ?? '—'} / ${qs ?? '—'}`}</td><td class="c"><span class="pill ${dc}">${dl}</span></td>
+        return `<tr><td class="chk-col"><input type="checkbox" data-atv="${e.id}" aria-label="Selecionar ${h(e.razao_social)}" ${selAtiv.has(e.id) ? 'checked' : ''}></td><td><a href="#/empresa/${e.id}">${h(e.razao_social)}</a></td><td>${REGIMES[e.regime] || '—'}</td>
           ${OBRIG.map(([k]) => { const s = statusEnt(b, e, k); return `<td class="c"><button type="button" class="s ${ST_ENT[s][0]}" data-emp="${e.id}" data-ob="${k}" data-st="${s}" title="Clique para mudar">${ST_ENT[s][1]}</button></td>`; }).join('')}</tr>`;
       }).join('');
   }).join('');
   await layout(vez, 'entregas', `
     <div class="top">
-      <div><div class="sub">${eAdmin() ? 'Todas as empresas de todos os escritórios' : 'Empresas do seu escritório'}</div><h1>Visão geral de entregas</h1></div>
+      <div><div class="sub">${eAdmin() ? 'Todas as empresas de todos os escritórios' : 'Empresas do seu escritório'}</div><h1>Atividades mensais</h1></div>
       <button type="button" class="btn" id="exportar">Exportar Excel</button>
     </div>
     <section class="kpis" id="kpis">${kpisHtml()}</section>
     <div class="filters">
       <label class="f">Competência<select id="comp">${compOpcoes()}</select></label>
       ${eAdmin() ? `<label class="f">Escritório<select id="fesc"><option value="">Todos</option>${b.escritorios.map(e => `<option value="${e.id}" ${e.id === filtro.esc ? 'selected' : ''}>${h(e.nome)}</option>`).join('')}</select></label>` : ''}
-      <label class="f">Mostrar<select id="fmos"><option value="todas">Todas as empresas</option><option value="pendencia" ${filtro.mostrar === 'pendencia' ? 'selected' : ''}>Só com pendência</option><option value="erro" ${filtro.mostrar === 'erro' ? 'selected' : ''}>Só com erro no download</option><option value="falta" ${filtro.mostrar === 'falta' ? 'selected' : ''}>Download ainda não concluído</option><option value="semmov_entrada" ${filtro.mostrar === 'semmov_entrada' ? 'selected' : ''}>Sem movimento na entrada</option><option value="semmov_saida" ${filtro.mostrar === 'semmov_saida' ? 'selected' : ''}>Sem movimento na saída</option>${OBRIG.map(([k, l]) => `<option value="ob:${k}" ${filtro.mostrar === 'ob:' + k ? 'selected' : ''}>Pendentes de ${l}</option>`).join('')}</select></label>
+      <label class="f">Mostrar<select id="fmos"><option value="todas">Todas as empresas</option><option value="pendencia" ${filtro.mostrar === 'pendencia' ? 'selected' : ''}>Só com pendência</option><option value="erro" ${filtro.mostrar === 'erro' ? 'selected' : ''}>Só com erro na importação da Sefaz</option><option value="falta" ${filtro.mostrar === 'falta' ? 'selected' : ''}>Importação da Sefaz não concluída</option><option value="semmov_entrada" ${filtro.mostrar === 'semmov_entrada' ? 'selected' : ''}>Sem movimento na entrada</option><option value="semmov_saida" ${filtro.mostrar === 'semmov_saida' ? 'selected' : ''}>Sem movimento na saída</option>${OBRIG.map(([k, l]) => `<option value="ob:${k}" ${filtro.mostrar === 'ob:' + k ? 'selected' : ''}>Pendentes de ${l}</option>`).join('')}</select></label>
       <label class="f">Buscar<input id="fbus" type="text" placeholder="Empresa, CNPJ ou IE" value="${h(filtro.busca)}" style="width:240px"></label>
     </div>
-    <div class="card tbl-wrap">${linhas ? `<table class="tbl" id="tab"><thead><tr><th>Escritório / Empresa</th><th>Regime</th><th class="c">Notas E / S</th><th class="c">Download</th>${OBRIG.map(([, l]) => `<th class="c">${l}</th>`).join('')}</tr></thead><tbody>${linhas}</tbody></table>` : '<div class="empty">Nenhuma empresa para mostrar.</div>'}</div>
-    <div class="sub">Clique num status para trocar: Pendente → OK → N/A → Atraso. Impt. NFs se marca sozinha pelo download: OK = notas baixadas; "Sem mov." = sem notas na entrada e na saída; Pend. = erro ou download ainda não confirmado. Clique num card para ver só as pendentes dele; clique de novo para ver todas.</div>`);
+    <div class="selbar card" id="atvBar" hidden><span id="atvQtd"></span><button type="button" class="btn s p" id="atvMarcar">Marcar atividade</button><button type="button" class="btn s" id="atvLimpar">Limpar</button></div>
+    <div class="card tbl-wrap">${linhas ? `<table class="tbl" id="tab"><thead><tr><th class="chk-col" data-nosort><input type="checkbox" id="atvTodas" aria-label="Selecionar todas"></th><th>Escritório / Empresa</th><th>Regime</th>${OBRIG.map(([, l]) => `<th class="c">${l}</th>`).join('')}</tr></thead><tbody>${linhas}</tbody></table>` : '<div class="empty">Nenhuma empresa para mostrar.</div>'}</div>
+    <div class="sub">Clique num status para trocar: Pendente → OK → N/A → Atraso. Impt. Sefaz e Impt. Portal se marcam sozinhas quando a importação termina: OK = notas importadas; "Sem mov." = sem notas no mês; Pend. = falta importar ou deu erro. A do Portal só fica pronta depois que o mês acaba; — = a empresa não usa. Clique num card para ver só as pendentes dele; clique de novo para ver todas.</div>`);
   // O filtro vai para o endereço: F5 e o botão Voltar do navegador mantêm o que estava escolhido.
   const recarregar = () => {
     const f = { esc: $('#fesc')?.value || '', mostrar: $('#fmos').value, busca: $('#fbus').value };
@@ -809,11 +825,22 @@ async function telaEntregas(filtro = { esc: '', mostrar: 'todas', busca: '' }) {
   });
   ligarKpis();
   ligarEntregas(b, () => { $('#kpis').innerHTML = kpisHtml(); ligarKpis(); });   // cards atualizam na hora
+  // Marcar a mesma atividade em várias empresas de uma vez
+  const caixas = $$('[data-atv]'), naTela = new Set(caixas.map(c => c.dataset.atv));
+  for (const id of [...selAtiv]) if (!naTela.has(id)) selAtiv.delete(id);
+  const pintar = () => { $('#atvBar').hidden = !selAtiv.size; $('#atvQtd').innerHTML = `<b>${selAtiv.size}</b> ${selAtiv.size === 1 ? 'empresa selecionada' : 'empresas selecionadas'}`; if ($('#atvTodas')) $('#atvTodas').checked = caixas.length > 0 && caixas.every(c => c.checked); };
+  caixas.forEach(c => c.onchange = () => { c.checked ? selAtiv.add(c.dataset.atv) : selAtiv.delete(c.dataset.atv); pintar(); });
+  if ($('#atvTodas')) $('#atvTodas').onchange = e => { caixas.forEach(c => { c.checked = e.target.checked; c.checked ? selAtiv.add(c.dataset.atv) : selAtiv.delete(c.dataset.atv); }); pintar(); };
+  $('#atvLimpar').onclick = () => { selAtiv.clear(); caixas.forEach(c => { c.checked = false; }); pintar(); };
+  $('#atvMarcar').onclick = async () => { if (await marcarAtividade(b, b.empresas.filter(e => selAtiv.has(e.id)))) { selAtiv.clear(); recarregar(); } };
+  pintar();
   $('#exportar').onclick = async () => {
     const XLSX = await import('https://cdn.sheetjs.com/xlsx-0.20.3/package/xlsx.mjs');
-    const ws = XLSX.utils.table_to_sheet($('#tab'));
-    const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, ws, 'Entregas');
-    XLSX.writeFile(wb, `entregas-${st.comp.slice(0, 7)}.xlsx`);
+    const copia = $('#tab').cloneNode(true);   // sem a coluna das caixinhas
+    for (const tr of copia.rows) if (tr.classList.contains('grp')) tr.cells[0].colSpan = 2; else tr.deleteCell(0);
+    const ws = XLSX.utils.table_to_sheet(copia);
+    const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, ws, 'Atividades');
+    XLSX.writeFile(wb, `atividades-${st.comp.slice(0, 7)}.xlsx`);
   };
 }
 
@@ -873,28 +900,47 @@ function pillSefaz(s) {
 }
 
 // ---------- escritório ----------
-async function telaEscritorio(id, aba = 'empresas') {
+// ---------- importação: Sefaz (NF-e e NFC-e) e Portal Nacional (NFS-e) ----------
+function topoImportacao(escs, id, fonte, acoes) {
+  return `<div class="top"><div><h1>Importação</h1><div class="sub" style="margin-top:6px">XMLs das notas por empresa e competência</div></div>
+      <div class="filters">${eAdmin() ? `<label class="f">Escritório<select id="impEsc">${escs.map(e => `<option value="${e.id}" ${e.id === id ? 'selected' : ''}>${h(e.nome)}</option>`).join('')}</select></label>` : ''}
+        <label class="f">Competência<select id="comp">${compOpcoes()}</select></label>${acoes}</div></div>
+    <div class="seg fonte" role="group" aria-label="De onde importar">${[['sefaz', 'Sefaz (NF-e e NFC-e)'], ['portal', 'Portal Nacional (NFS-e)']].map(([k, l]) => `<button type="button" data-fonte="${k}" class="${k === fonte ? 'on' : ''}" aria-pressed="${k === fonte}">${l}</button>`).join('')}</div>`;
+}
+function ligarImportacao(id) {
+  const fonte = () => $('[data-fonte].on').dataset.fonte;
+  const ir = (f, esc) => go('#/importacao?' + new URLSearchParams({ ...(f === 'portal' && { fonte: f }), esc }));
+  $$('[data-fonte]').forEach(x => x.onclick = () => { if (x.dataset.fonte !== fonte()) ir(x.dataset.fonte, id); });
+  if ($('#impEsc')) $('#impEsc').onchange = e => ir(fonte(), e.target.value);
+}
+async function telaImportacao(params) {
   const vez = ++st.vez;
-  if (!eAdmin() && id !== st.perfil.escritorio_id) return go('#/escritorio/' + st.perfil.escritorio_id);
+  let id = eAdmin() ? params.get('esc') || st.escImp || '' : st.perfil.escritorio_id;
+  if (!id) { id = (await q(sb.from('escritorios').select('id').order('nome').limit(1)))[0]?.id || ''; if (vez !== st.vez) return; }
+  st.escImp = id;
+  if (params.get('fonte') === 'portal') return telaNacional(id, params.get('aba') === 'config' ? 'config' : 'notas');
+  if (params.has('f')) (st.fEsc[id] = st.fEsc[id] || { q: '' }).chip = params.get('f');
+  return telaSefaz(id, params.get('aba') === 'downloads' ? 'downloads' : 'empresas');
+}
+
+async function telaSefaz(id, aba = 'empresas') {
+  const vez = ++st.vez;
   const [b, cred, pcs, conts] = await Promise.all([carregarBase(id), q(sb.from('credenciais_sefaz').select('*').eq('escritorio_id', id).maybeSingle()), carregarPcs(), carregarContadores(id)]);
   const nomeCont = Object.fromEntries((conts || []).map(c => [c.id, c.nome]));
   const temCont = !!conts?.length;
   const es = b.escritorios.find(e => e.id === id);
-  if (!es) return layout(vez, 'escritorios', '<div class="empty">Escritório não encontrado.</div>');
-  let ne = 0, ns = 0, emDia = 0;
-  const D = { ok: 0, fila: 0, erro: 0, nao: 0, base: 0 }, porReg = {};
+  if (!es) return layout(vez, 'importacao', '<div class="empty">Cadastre um escritório para começar a importar.</div>');
+  let ne = 0, ns = 0;
+  const D = { ok: 0, fila: 0, erro: 0, nao: 0, base: 0 };
   for (const e of b.empresas) {
     ne += qtd(b, e, 'entrada') || 0; ns += qtd(b, e, 'saida') || 0;
     const k = chaveDl(b, e); if (k !== 'fora') { D.base++; D[k === 'atencao' ? 'ok' : k]++; }
-    porReg[e.regime] = (porReg[e.regime] || 0) + 1;
-    if (OBRIG.every(([k]) => !['pendente', 'atrasado'].includes(statusEnt(b, e, k)))) emDia++;
   }
   let corpo = '';
   const sel = selecao[id] = selecao[id] || new Set();
   const ORD_DL = { Erro: 0, 'Atenção': 1, 'Na fila': 2, 'Não baixado': 3, OK: 4, Desligado: 5, 'Sem IE': 6 };
   const fe = st.fEsc[id] = st.fEsc[id] || { q: '' }; fe.chip = fe.chip || 'todas'; fe.cont = temCont ? fe.cont || '' : '';
-  if (aba !== 'usuarios') st.reexibir = () => telaEscritorio(id, aba);
-  const CURTO = { impt_nfs: 'NFs', apuracao: 'Apur.', pgdas: 'DAS', efd_icms_ipi: 'ICMS', efd_contrib: 'Contrib.', mit: 'MIT', efd_reinf: 'Reinf' };
+  st.reexibir = () => telaSefaz(id, aba);
   // Linha de baixo do nome: o motivo do erro, a etapa do download ou quando terminou
   const infoDl = (e, c, l) => {
     const ds = ['entrada', 'saida'].filter(x => e['baixar_' + x]).map(x => b.dlMap[e.id + x]).filter(Boolean);
@@ -913,23 +959,20 @@ async function telaEscritorio(id, aba = 'empresas') {
     const linhas = b.empresas.map(e => {
       const [c, l] = statusDownload(b, e), k = chaveDl(b, e), sm = semMovTudo(b, e);
       cont[k]++; if (sm) cont.semmov++;
-      const obs = OBRIG.filter(([o]) => statusEnt(b, e, o) !== 'na');
-      const pend = obs.filter(([o]) => ['pendente', 'atrasado'].includes(statusEnt(b, e, o))).length;
       const bx = e.ie || (String(e.uf || '').toUpperCase() === 'DF' ? String(e.cnpj || '').replace(/\D/g, '') : '');   // DF baixa pelo CNPJ
       return `<tr class="click ${c === 'er' ? 'lin-er' : ''}" title="Clique na linha para abrir e editar a empresa" data-href="#/empresa/${e.id}" data-k="${k}" data-sm="${sm ? 1 : 0}" data-c="${e.contador_id || '-'}" data-t="${h(semAcento([e.razao_social, e.codigo, e.ie, e.cnpj, REGIMES[e.regime], nomeCont[e.contador_id]].join(' ')))} ${String(e.cnpj || '').replace(/\D/g, '')} ${String(e.ie || '').replace(/\D/g, '')}">
         <td class="chk-col">${bx ? `<input type="checkbox" class="selEmp" data-ie="${h(bx)}" aria-label="Selecionar ${h(e.razao_social)}" ${sel.has(bx) ? 'checked' : ''}>` : ''}</td><td>${h(e.codigo || '')}</td>
         <td data-ord="${h(e.razao_social)}"><div style="font-weight:600">${h(e.razao_social)}</div>${infoDl(e, c, l)}</td><td title="CNPJ ${h(e.cnpj || '—')}">${h(e.ie || '—')}${String(e.uf || '').toUpperCase() === 'DF' ? ' <span class="pill cont">DF</span>' : ''}</td>${temCont ? `<td data-ord="${h(nomeCont[e.contador_id] || '')}">${e.contador_id ? `<span class="pill cont">${h(nomeCont[e.contador_id] || '?')}</span>` : '<span class="sub">Escritório</span>'}</td>` : ''}<td>${REGIMES[e.regime] || '—'}</td>
         <td class="c">${qtd(b, e, 'entrada') ?? '—'}</td><td class="c">${qtd(b, e, 'saida') ?? '—'}</td><td data-ord="${ORD_DL[l] ?? 9}"><span class="pill ${sm ? 'sm' : c}">${sm ? 'Sem mov.' : l}</span></td>
-        <td data-ord="${pend}">${obs.map(([o]) => { const s = statusEnt(b, e, o); return `<button type="button" class="s ${ST_ENT[s][0]}" data-emp="${e.id}" data-ob="${o}" data-st="${s}" data-curto="${CURTO[o]}" title="${CURTO[o]}: ${ST_ENT[s][1]} (clique para mudar)">${CURTO[o]}</button>`; }).join(' ') || '—'}</td>
         <td><div class="acts">${bx ? `<button type="button" class="btn s ${c === 'er' ? 'p' : ''}" data-baixar-ie="${h(bx)}" title="Baixar só esta empresa">${c === 'er' ? 'Refazer' : 'Baixar'}</button>` : ''}</div></td></tr>`;
     }).join('');
     const chip = (k, nome, qt) => qt || k === 'todas' ? `<button type="button" class="chip ${fe.chip === k ? 'on' : ''}" data-chip="${k}">${nome} <em>${qt}</em></button>` : '';
     corpo = `<div class="chips"><label class="busca" style="flex:0 1 300px;height:38px">${ic('M21 21l-4.3-4.3M11 18a7 7 0 100-14 7 7 0 000 14z')}<input id="fq" type="text" placeholder="Filtrar: nome, código, IE, CNPJ ou regime" value="${h(fe.q)}" autocomplete="off"></label>
       ${temCont ? `<label class="f cont-f">Contador<select id="fcontador"><option value="">Todos</option>${conts.map(c => `<option value="${c.id}" ${fe.cont === c.id ? 'selected' : ''}>${h(c.nome)}</option>`).join('')}${b.empresas.some(e => !e.contador_id) ? `<option value="-" ${fe.cont === '-' ? 'selected' : ''}>Login do escritório</option>` : ''}</select></label>` : ''}
-      ${chip('todas', 'Todas', b.empresas.length)}${chip('erro', '<i class="r"></i>Erro', cont.erro)}${chip('fila', '<i class="y"></i>Na fila', cont.fila)}${chip('nao', '<i class="z"></i>Não baixado', cont.nao)}${chip('atencao', 'Atenção', cont.atencao)}${chip('ok', '<i class="g"></i>OK', cont.ok)}${chip('semmov', 'Sem movimento', cont.semmov)}
+      ${chip('todas', 'Todas', b.empresas.length)}${chip('erro', '<i class="r"></i>Erro', cont.erro)}${chip('fila', '<i class="y"></i>Na fila', cont.fila)}${chip('nao', '<i class="z"></i>Não baixado', cont.nao)}${chip('atencao', 'Atenção', cont.atencao)}${chip('ok', '<i class="g"></i>OK', cont.ok)}${chip('semmov', 'Sem movimento', cont.semmov)}${chip('fora', 'Sem IE ou desligada', cont.fora)}
       <span class="sub" id="fcont" style="margin-left:auto"></span></div>
-    <div class="selbar card" id="selbar" hidden><span id="selqtd"></span><button type="button" class="btn s p" id="baixarSel">Baixar selecionadas</button><button type="button" class="btn s" id="marcarSel">Marcar entrega</button><button type="button" class="btn s" id="exportarSel">Exportar</button><button type="button" class="btn s" id="limparSel">Limpar</button></div>
-    <div class="card tbl-wrap">${b.empresas.length ? `<table class="tbl" id="tabEmp"><thead><tr><th data-nosort class="chk-col"><input type="checkbox" id="selTodas" title="Selecionar todas as que estão aparecendo" aria-label="Selecionar todas"></th><th>Cód.</th><th>Empresa</th><th>IE</th>${temCont ? '<th>Contador</th>' : ''}<th>Regime</th><th class="c">Entrada</th><th class="c">Saída</th><th>Download</th><th>Entregas</th><th data-nosort></th></tr></thead><tbody>
+    <div class="selbar card" id="selbar" hidden><span id="selqtd"></span><button type="button" class="btn s p" id="baixarSel">Baixar selecionadas</button><button type="button" class="btn s" id="exportarSel">Exportar</button><button type="button" class="btn s" id="limparSel">Limpar</button></div>
+    <div class="card tbl-wrap">${b.empresas.length ? `<table class="tbl" id="tabEmp"><thead><tr><th data-nosort class="chk-col"><input type="checkbox" id="selTodas" title="Selecionar todas as que estão aparecendo" aria-label="Selecionar todas"></th><th>Cód.</th><th>Empresa</th><th>IE</th>${temCont ? '<th>Contador</th>' : ''}<th>Regime</th><th class="c">Entrada</th><th class="c">Saída</th><th>Download</th><th data-nosort></th></tr></thead><tbody>
       ${linhas}
       </tbody></table><div class="empty" id="fvazio" hidden>Nenhuma empresa com esse filtro. <a href="#" id="flimpar">Limpar filtro</a></div>` : `<div class="empty">Nenhuma empresa ainda. <a href="#/empresa/novo?esc=${id}">Cadastre</a> ou importe sua planilha.</div>`}</div>`;
   } else if (aba === 'downloads') {
@@ -938,56 +981,31 @@ async function telaEscritorio(id, aba = 'empresas') {
       ${dls.map(d => `<tr><td>${quando(d.atualizado_em)}</td><td>${h(d.empresas?.razao_social)}</td><td>${compNome(d.competencia)}</td><td>${d.tipo === 'entrada' ? 'Entrada' : 'Saída'}</td><td class="c">${d.qtd_notas ?? '—'}</td>
         <td><span class="pill ${ST_DL[d.status][0]}">${ST_DL[d.status][1]}</span></td><td class="sub">${h(d.mensagem || d.arquivo || '')}</td></tr>`).join('')}
       </tbody></table>` : '<div class="empty">Nenhum download ainda.</div>'}</div>`;
-  } else if (aba === 'usuarios') {
-    const perfis = eAdmin() ? await q(sb.from('perfis').select('*').order('email')) : [];
-    const doEsc = perfis.filter(p => p.escritorio_id === id);
-    const livres = perfis.filter(p => !p.escritorio_id && p.papel !== 'admin');
-    corpo = `<div class="cols"><div class="card tbl-wrap">${doEsc.length ? `<table class="tbl"><thead><tr><th>Nome</th><th>E-mail</th><th></th></tr></thead><tbody>
-      ${doEsc.map(p => `<tr><td>${h(p.nome)}</td><td>${h(p.email)}</td><td style="text-align:right"><button type="button" class="btn s" data-tirar="${p.user_id}">Remover acesso</button></td></tr>`).join('')}
-      </tbody></table>` : '<div class="empty">Ninguém deste escritório tem acesso ainda.</div>'}</div>
-      <div class="card pad" style="display:flex;flex-direction:column;gap:12px"><h2>Dar acesso</h2>
-        <div class="sub">1. No Supabase, em Authentication → Users, use "Invite user" com o e-mail da pessoa.<br>2. Depois que ela entrar, ela aparece aqui para você ligar a este escritório.</div>
-        ${livres.length ? `<label class="f">Usuário<select id="livre">${livres.map(p => `<option value="${p.user_id}">${h(p.email)}</option>`).join('')}</select></label><button type="button" class="btn p" id="ligar">Ligar a ${h(es.nome)}</button>` : '<div class="sub">Nenhum usuário novo esperando.</div>'}
-      </div></div>`;
   }
-  await layout(vez, eAdmin() ? 'escritorios' : 'escritorios', `
-    <div class="top">
-      <div>
-        ${eAdmin() ? `<div class="sub"><a href="#/escritorios">Escritórios</a> / ${h(es.nome)}</div>` : ''}
-        <h1>${h(es.nome)}</h1>
-        <div style="display:flex;gap:10px;align-items:center;margin-top:6px;flex-wrap:wrap" class="sub">${pillSefaz(cred?.situacao)} ${cred ? `<span>Contador: CPF ${mascCpf(cred.cpf)}</span>` : ''} <a href="#/acesso?esc=${id}">Alterar acesso</a></div>
-      </div>
-      <div class="filters">
-        <label class="f">Competência<select id="comp">${compOpcoes()}</select></label>
-        ${seletorPc(es, pcs)}
-        <button type="button" class="btn p" id="baixar" title="Baixar as notas de todas as empresas deste escritório">▶ Baixar agora</button>
-        <a class="btn lk" href="#/rotina/${id}">Rotina</a>
-        <a class="btn lk" href="#/empresa/novo?esc=${id}">+ Nova empresa</a>
-        ${eAdmin() ? '<details class="mais"><summary class="btn">⋯ Mais</summary><div class="card mais-menu"><button type="button" id="editarEsc">Editar escritório</button><button type="button" id="excluirEsc" class="perigo">Excluir escritório</button></div></details>' : ''}
-      </div>
-    </div>
+  const chipErro = 'data-ir-chip="erro" title="Mostrar as empresas com erro"';
+  await layout(vez, 'importacao', `${topoImportacao(b.escritorios, id, 'sefaz', `${seletorPc(es, pcs)}
+        <button type="button" class="btn p" id="baixar" title="Baixar as notas de todas as empresas deste escritório">▶ Baixar todas</button>
+        <a class="btn lk" href="#/rotina/${id}">Rotina</a>`)}
+    <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap" class="sub">${pillSefaz(cred?.situacao)} ${cred ? `<span>Contador: CPF ${mascCpf(cred.cpf)}</span>` : ''} <a href="#/acesso?esc=${id}">Alterar acesso</a></div>
     <section class="kpis">
-      ${kpi({ ico: 'emp', cor: 'az', l: 'Empresas', v: b.empresas.length, attrs: 'data-ir-chip="todas" title="Mostrar todas as empresas"', sub: Object.entries(porReg).sort((x, y) => y[1] - x[1]).map(([r, q]) => `${q} ${REGIMES[r] || 'sem regime'}`).join(' · ') })}
       ${kpi({ ico: 'baixar', cor: D.erro ? 'vm' : D.base && D.ok === D.base ? 'vd' : 'az', l: 'Downloads concluídos', v: D.ok, de: 'de ' + D.base, attrs: `data-ir-chip="${D.erro ? 'erro' : D.fila ? 'fila' : D.nao ? 'nao' : 'ok'}" title="Mostrar ${D.erro ? 'as empresas com erro' : D.fila ? 'as que estão na fila' : D.nao ? 'as que faltam baixar' : 'as concluídas'}"`,
         sub: [[D.erro, 'com erro'], [D.fila, 'na fila'], [D.nao, 'não baixado']].filter(x => x[0]).map(x => x.join(' ')).join(' · ') || 'tudo baixado', pct: D.base ? Math.round(D.ok / D.base * 100) : null })}
-      ${kpi({ ico: 'notas', cor: 'az', l: 'Notas baixadas', v: ne + ns, sub: `<span class="duo"><i class="le"></i>${n(ne)} entrada <i class="ls"></i>${n(ns)} saída</span>`,
-        extra: `<div class="kbar duo"><span class="le" style="width:${ne + ns ? Math.round(ne / (ne + ns) * 100) : 0}%"></span><span class="ls" style="width:${ne + ns ? 100 - Math.round(ne / (ne + ns) * 100) : 0}%"></span></div>` })}
-      ${kpi({ ico: 'ok', cor: b.empresas.length && emDia === b.empresas.length ? 'vd' : 'am', l: 'Entregas em dia', v: emDia, de: 'de ' + b.empresas.length, href: `#/entregas?esc=${id}&mostrar=pendencia`,
-        sub: b.empresas.length - emDia ? `${b.empresas.length - emDia} com pendência` : 'tudo em dia', pct: b.empresas.length ? Math.round(emDia / b.empresas.length * 100) : null })}
+      ${kpi({ ico: 'entra', l: 'Notas de entrada', v: ne, sub: 'NF-e e NFC-e' })}
+      ${kpi({ ico: 'sai', l: 'Notas de saída', v: ns, sub: 'NF-e e NFC-e' })}
+      ${kpi({ ico: 'erro', cor: D.erro ? 'vm' : 'vd', l: 'Empresas com erro', v: D.erro, sub: D.erro ? 'precisam refazer' : 'nenhum erro', attrs: D.erro ? chipErro : '' })}
     </section>
     <div class="tabs">
       <button type="button" class="tab ${aba === 'empresas' ? 'on' : ''}" data-aba="empresas">Empresas</button>
-      <button type="button" class="tab ${aba === 'downloads' ? 'on' : ''}" data-aba="downloads">Downloads</button>
-      ${eAdmin() ? `<button type="button" class="tab ${aba === 'usuarios' ? 'on' : ''}" data-aba="usuarios">Usuários do escritório</button>` : ''}
+      <button type="button" class="tab ${aba === 'downloads' ? 'on' : ''}" data-aba="downloads">Histórico</button>
     </div>
     ${corpo}`);
   // A aba e o filtro vão para o endereço: F5 e o botão Voltar do navegador mantêm onde a pessoa estava.
-  const endereco = a => { const p = new URLSearchParams(); if (a !== 'empresas') p.set('aba', a); if (fe.chip !== 'todas') p.set('f', fe.chip);
-    const qs = p.toString(); history.replaceState(null, '', '#/escritorio/' + id + (qs ? '?' + qs : '')); };
-  $('#comp').onchange = e => { st.comp = e.target.value; telaEscritorio(id, aba); };
-  $$('[data-aba]').forEach(t => t.onclick = () => { endereco(t.dataset.aba); telaEscritorio(id, t.dataset.aba); });
+  const endereco = a => { const p = new URLSearchParams({ esc: id }); if (a !== 'empresas') p.set('aba', a); if (fe.chip !== 'todas') p.set('f', fe.chip);
+    history.replaceState(null, '', '#/importacao?' + p); };
+  ligarImportacao(id);
+  $('#comp').onchange = e => { st.comp = e.target.value; telaSefaz(id, aba); };
+  $$('[data-aba]').forEach(t => t.onclick = () => { endereco(t.dataset.aba); telaSefaz(id, t.dataset.aba); });
   $$('tr.click').forEach(tr => tr.onclick = ev => { if (!ev.target.closest('a,button,input')) go(tr.dataset.href); });
-  const mais = $('details.mais'); if (mais) mais.querySelectorAll('button').forEach(x => x.addEventListener('click', () => { mais.open = false; }));
   // Filtro na hora (sem buscar nada de novo): caixa de texto + botões com a contagem
   const filtrar = () => {
     const tab = $('#tabEmp'); if (!tab) return;
@@ -1006,8 +1024,7 @@ async function telaEscritorio(id, aba = 'empresas') {
     $$('[data-chip]').forEach(c => c.onclick = () => { fe.chip = fe.chip === c.dataset.chip ? 'todas' : c.dataset.chip; endereco(aba); filtrar(); atualizarSel(); });
     if ($('#flimpar')) $('#flimpar').onclick = ev => { ev.preventDefault(); fe.q = ''; fe.chip = 'todas'; fe.cont = ''; if ($('#fcontador')) $('#fcontador').value = ''; $('#fq').value = ''; endereco(aba); filtrar(); atualizarSel(); };
   }
-  ligarEntregas(b);
-  $$('[data-ir-chip]').forEach(c => c.onclick = () => { fe.chip = c.dataset.irChip; fe.q = ''; endereco('empresas'); if (aba !== 'empresas') return telaEscritorio(id, 'empresas'); $('#fq').value = ''; filtrar(); atualizarSel(); $('.chips')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' }); });
+  $$('[data-ir-chip]').forEach(c => c.onclick = () => { fe.chip = c.dataset.irChip; fe.q = ''; endereco('empresas'); if (aba !== 'empresas') return telaSefaz(id, 'empresas'); $('#fq').value = ''; filtrar(); atualizarSel(); $('.chips')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' }); });
   ligarSeletorPc(id);
   $('#baixar').onclick = () => pedirExecucao(id);
   $$('[data-baixar-ie]').forEach(bt => bt.onclick = ev => { ev.stopPropagation(); pedirExecucao(id, bt.dataset.baixarIe); });
@@ -1031,31 +1048,10 @@ async function telaEscritorio(id, aba = 'empresas') {
   }
   if ($('#limparSel')) $('#limparSel').onclick = () => { sel.clear(); $$('.selEmp').forEach(cx => cx.checked = false); atualizarSel(); };
   const escolhidas = () => b.empresas.filter(e => e.ie && sel.has(e.ie));
-  // Marcar a mesma entrega em várias empresas de uma vez
-  if ($('#marcarSel')) $('#marcarSel').onclick = async () => {
-    const r = await new Promise(resolve => {
-      const fundo = document.createElement('div'); fundo.className = 'modal-fundo';
-      fundo.innerHTML = `<form class="card modal" role="dialog" aria-modal="true"><h2 style="font-size:18px">Marcar entrega em ${sel.size} ${sel.size === 1 ? 'empresa' : 'empresas'}</h2>
-        <div class="sub">Competência ${compNome(st.comp)}. Só muda nas empresas que têm essa obrigação no cadastro.</div>
-        <label class="f">Obrigação<select name="ob">${OBRIG.map(([k, l]) => `<option value="${k}">${l}</option>`).join('')}</select></label>
-        <label class="f">Marcar como<select name="st"><option value="ok">OK (entregue)</option><option value="pendente">Pendente</option><option value="atrasado">Atraso</option><option value="na">N/A</option></select></label>
-        <div style="display:flex;gap:10px;justify-content:flex-end"><button type="button" class="btn" id="mcanc">Cancelar</button><button type="submit" class="btn p">Marcar</button></div></form>`;
-      document.body.appendChild(fundo);
-      const fechar = v => { fundo.remove(); resolve(v); };
-      fundo.querySelector('#mcanc').onclick = () => fechar(null);
-      fundo.onclick = e => { if (e.target === fundo) fechar(null); };
-      fundo.querySelector('form').onsubmit = e => { e.preventDefault(); const fd = new FormData(e.target); fechar({ ob: fd.get('ob'), st: fd.get('st') }); };
-    });
-    if (!r) return;
-    const alvo = escolhidas().filter(e => e.obrigacoes.includes(r.ob));
-    if (!alvo.length) return toast('Nenhuma das empresas escolhidas tem essa obrigação no cadastro.');
-    await q(sb.from('entregas').upsert(alvo.map(e => ({ empresa_id: e.id, competencia: st.comp, obrigacao: r.ob, status: r.st, atualizado_por: st.session.user.id, atualizado_em: new Date().toISOString() }))));
-    limparCache(); toast(`Entrega marcada em ${alvo.length} ${alvo.length === 1 ? 'empresa' : 'empresas'}.`); telaEscritorio(id, aba);
-  };
   if ($('#exportarSel')) $('#exportarSel').onclick = async () => {
     const XLSX = await import('https://cdn.sheetjs.com/xlsx-0.20.3/package/xlsx.mjs');
-    const dados = [['Código', 'Empresa', 'IE', 'CNPJ', 'Regime', 'Notas entrada', 'Notas saída', 'Download', ...OBRIG.map(x => x[1])],
-      ...escolhidas().map(e => [e.codigo || '', e.razao_social, e.ie || '', e.cnpj || '', REGIMES[e.regime] || '', qtd(b, e, 'entrada') ?? '', qtd(b, e, 'saida') ?? '', statusDownload(b, e)[1], ...OBRIG.map(([k]) => ST_ENT[statusEnt(b, e, k)][1])])];
+    const dados = [['Código', 'Empresa', 'IE', 'CNPJ', 'Regime', 'Notas entrada', 'Notas saída', 'Download'],
+      ...escolhidas().map(e => [e.codigo || '', e.razao_social, e.ie || '', e.cnpj || '', REGIMES[e.regime] || '', qtd(b, e, 'entrada') ?? '', qtd(b, e, 'saida') ?? '', statusDownload(b, e)[1]])];
     const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(dados), 'Empresas');
     XLSX.writeFile(wb, `empresas-${es.nome.replace(/[^\w]+/g, '-').toLowerCase()}-${st.comp.slice(0, 7)}.xlsx`);
   };
@@ -1065,6 +1061,72 @@ async function telaEscritorio(id, aba = 'empresas') {
     sel.clear(); $$('.selEmp').forEach(cx => cx.checked = false); atualizarSel();
   };
   filtrar(); atualizarSel();
+}
+
+// Janela para marcar a mesma obrigação em várias empresas. Devolve true se marcou.
+async function marcarAtividade(b, emps) {
+  const r = await new Promise(resolve => {
+    const fundo = document.createElement('div'); fundo.className = 'modal-fundo';
+    fundo.innerHTML = `<form class="card modal" role="dialog" aria-modal="true"><h2 style="font-size:18px">Marcar atividade em ${emps.length} ${emps.length === 1 ? 'empresa' : 'empresas'}</h2>
+      <div class="sub">Competência ${compNome(st.comp)}. Só muda nas empresas que têm essa obrigação.</div>
+      <label class="f">Obrigação<select name="ob">${OBRIG.map(([k, l]) => `<option value="${k}">${l}</option>`).join('')}</select></label>
+      <label class="f">Marcar como<select name="st"><option value="ok">OK (entregue)</option><option value="pendente">Pendente</option><option value="atrasado">Atraso</option><option value="na">N/A</option></select></label>
+      <div style="display:flex;gap:10px;justify-content:flex-end"><button type="button" class="btn" id="mcanc">Cancelar</button><button type="submit" class="btn p">Marcar</button></div></form>`;
+    document.body.appendChild(fundo);
+    const fechar = v => { fundo.remove(); resolve(v); };
+    fundo.querySelector('#mcanc').onclick = () => fechar(null);
+    fundo.onclick = e => { if (e.target === fundo) fechar(null); };
+    fundo.querySelector('form').onsubmit = e => { e.preventDefault(); const fd = new FormData(e.target); fechar({ ob: fd.get('ob'), st: fd.get('st') }); };
+  });
+  if (!r) return false;
+  const alvo = emps.filter(e => temOb(b, e, r.ob));
+  if (!alvo.length) { toast('Nenhuma das empresas escolhidas tem essa obrigação.'); return false; }
+  await q(sb.from('entregas').upsert(alvo.map(e => ({ empresa_id: e.id, competencia: st.comp, obrigacao: r.ob, status: r.st, atualizado_por: st.session.user.id, atualizado_em: new Date().toISOString() }))));
+  limparCache(); toast(`Atividade marcada em ${alvo.length} ${alvo.length === 1 ? 'empresa' : 'empresas'}.`); return true;
+}
+
+// ---------- escritório: cadastro, empresas e usuários ----------
+async function telaEscritorio(id, aba = 'empresas') {
+  const vez = ++st.vez;
+  if (!eAdmin() && id !== st.perfil.escritorio_id) return go('#/escritorio/' + st.perfil.escritorio_id);
+  const [b, conts] = await Promise.all([carregarBase(id), carregarContadores(id)]);
+  const es = b.escritorios.find(e => e.id === id);
+  if (!es) return layout(vez, 'escritorios', '<div class="empty">Escritório não encontrado.</div>');
+  const nomeCont = Object.fromEntries((conts || []).map(c => [c.id, c.nome])), temCont = !!conts?.length;
+  const filtro = st.fCad = st.fCad?.id === id ? st.fCad : { id, q: '' };
+  let corpo;
+  if (aba === 'usuarios' && eAdmin()) {
+    const perfis = eAdmin() ? await q(sb.from('perfis').select('*').order('email')) : [];
+    const doEsc = perfis.filter(p => p.escritorio_id === id);
+    const livres = perfis.filter(p => !p.escritorio_id && p.papel !== 'admin');
+    corpo = `<div class="cols"><div class="card tbl-wrap">${doEsc.length ? `<table class="tbl"><thead><tr><th>Nome</th><th>E-mail</th><th></th></tr></thead><tbody>
+      ${doEsc.map(p => `<tr><td>${h(p.nome)}</td><td>${h(p.email)}</td><td style="text-align:right"><button type="button" class="btn s" data-tirar="${p.user_id}">Remover acesso</button></td></tr>`).join('')}
+      </tbody></table>` : '<div class="empty">Ninguém deste escritório tem acesso ainda.</div>'}</div>
+      <div class="card pad" style="display:flex;flex-direction:column;gap:12px"><h2>Dar acesso</h2>
+        <div class="sub">1. No Supabase, em Authentication → Users, use "Invite user" com o e-mail da pessoa.<br>2. Depois que ela entrar, ela aparece aqui para você ligar a este escritório.</div>
+        ${livres.length ? `<label class="f">Usuário<select id="livre">${livres.map(p => `<option value="${p.user_id}">${h(p.email)}</option>`).join('')}</select></label><button type="button" class="btn p" id="ligar">Ligar a ${h(es.nome)}</button>` : '<div class="sub">Nenhum usuário novo esperando.</div>'}
+      </div></div>`;
+  } else {
+    corpo = `<div class="chips"><label class="busca" style="flex:0 1 320px;height:38px"><input id="cq" type="text" placeholder="Filtrar: nome, código, IE, CNPJ ou regime" value="${h(filtro.q)}" autocomplete="off"></label><span class="sub" id="ccont"></span></div>
+    <div class="card tbl-wrap">${b.empresas.length ? `<table class="tbl" id="tabCad"><thead><tr><th>Cód.</th><th>Empresa</th><th>CNPJ</th><th>IE</th><th>UF</th><th>Regime</th>${temCont ? '<th>Contador</th>' : ''}<th>Atividade</th></tr></thead><tbody>
+      ${b.empresas.map(e => `<tr class="click" data-href="#/empresa/${e.id}" title="Clique para abrir e editar" data-t="${h(semAcento([e.codigo, e.razao_social, e.cnpj, e.ie, REGIMES[e.regime], nomeCont[e.contador_id]].join(' ')))} ${String(e.cnpj || '').replace(/\D/g, '')}">
+        <td>${h(e.codigo || '')}</td><td><a href="#/empresa/${e.id}" style="font-weight:600">${h(e.razao_social)}</a></td><td>${h(e.cnpj || '—')}</td><td>${h(e.ie || '—')}</td><td>${h(e.uf || '—')}</td><td>${REGIMES[e.regime] || '—'}</td>${temCont ? `<td>${e.contador_id ? `<span class="pill cont">${h(nomeCont[e.contador_id] || '?')}</span>` : '<span class="sub">Escritório</span>'}</td>` : ''}<td>${h(e.atividade || '—')}</td></tr>`).join('')}
+      </tbody></table>` : `<div class="empty">Nenhuma empresa ainda. <a href="#/empresa/novo?esc=${id}">Cadastre</a> ou importe sua planilha.</div>`}</div>`;
+  }
+  await layout(vez, 'escritorios', `
+    <div class="top"><div>${eAdmin() ? `<div class="sub"><a href="#/escritorios">Escritórios</a> / ${h(es.nome)}</div>` : ''}<h1>${h(es.nome)}</h1><div class="sub" style="margin-top:6px">${b.empresas.length} ${b.empresas.length === 1 ? 'empresa' : 'empresas'}${es.cnpj ? ' · CNPJ ' + h(es.cnpj) : ''}</div></div>
+      <div class="filters"><a class="btn p lk" href="#/importacao?esc=${id}">Importar notas</a><a class="btn lk" href="#/entregas?esc=${id}">Atividades mensais</a><a class="btn lk" href="#/empresa/novo?esc=${id}">+ Nova empresa</a>
+        ${eAdmin() ? '<details class="mais"><summary class="btn">⋯ Mais</summary><div class="card mais-menu"><button type="button" id="editarEsc">Editar escritório</button><button type="button" id="excluirEsc" class="perigo">Excluir escritório</button></div></details>' : ''}</div></div>
+    <div class="tabs"><button type="button" class="tab ${aba === 'usuarios' ? '' : 'on'}" data-aba="empresas">Empresas</button>${eAdmin() ? `<button type="button" class="tab ${aba === 'usuarios' ? 'on' : ''}" data-aba="usuarios">Usuários do escritório</button>` : ''}</div>
+    ${corpo}`);
+  $$('[data-aba]').forEach(t => t.onclick = () => { history.replaceState(null, '', '#/escritorio/' + id + (t.dataset.aba === 'usuarios' ? '?aba=usuarios' : '')); telaEscritorio(id, t.dataset.aba); });
+  $$('tr.click').forEach(tr => tr.onclick = ev => { if (!ev.target.closest('a,button,input')) go(tr.dataset.href); });
+  const mais = $('details.mais'); if (mais) mais.querySelectorAll('button').forEach(x => x.addEventListener('click', () => { mais.open = false; }));
+  if ($('#cq') && $('#tabCad')) {
+    const filtrar = () => { const t = semAcento(filtro.q.trim()); let vis = 0; for (const tr of $('#tabCad').tBodies[0].rows) { tr.hidden = !!t && !tr.dataset.t.includes(t); if (!tr.hidden) vis++; }
+      $('#ccont').textContent = t ? `mostrando ${vis} de ${b.empresas.length}` : ''; };
+    $('#cq').oninput = e => { filtro.q = e.target.value; filtrar(); }; filtrar();
+  }
   if ($('#editarEsc')) $('#editarEsc').onclick = async () => {
     if (await editarEscritorio(es)) telaEscritorio(id, aba);
   };
@@ -1140,8 +1202,9 @@ async function telaEmpresa(id, params) {
           </label>
         </section>
         <section class="card pad" style="display:flex;flex-direction:column;gap:8px">
-          <h2>Entregas que essa empresa tem</h2>
-          <div class="g3">${OBRIG.map(([k, l]) => `<label class="chk"><input type="checkbox" name="ob_${k}" ${emp.obrigacoes.includes(k) ? 'checked' : ''}>${l}</label>`).join('')}</div>
+          <h2>Atividades mensais dessa empresa</h2>
+          <div class="sub">A Impt. Portal aparece sozinha quando a empresa é habilitada em Importação, Portal Nacional.</div>
+          <div class="g3">${OBRIG_CAD.map(([k, l]) => `<label class="chk"><input type="checkbox" name="ob_${k}" ${emp.obrigacoes.includes(k) ? 'checked' : ''}>${l}</label>`).join('')}</div>
         </section>
         <div style="display:flex;gap:10px;justify-content:space-between;flex-wrap:wrap">
           <div style="display:flex;gap:10px;flex-wrap:wrap">${nova ? '' : '<button type="button" class="btn" id="desativar">Desativar</button><button type="button" class="btn del-o" id="excluirEmp">Excluir empresa</button>'}</div>
@@ -1165,7 +1228,7 @@ async function telaEmpresa(id, params) {
       ie: (fd.get('ie') || '').replace(/\D/g, '') || null, uf: fd.get('uf') || 'GO', cidade: (fd.get('cidade') || '').trim() || null, regime: fd.get('regime') || null,
       atividade: fd.get('atividade') || null, baixar_entrada: fd.has('baixar_entrada'), baixar_saida: fd.has('baixar_saida'),
       incluir_eventos: fd.has('incluir_eventos'), modelo: fd.get('modelo'), exibir_canceladas: fd.get('exibir_canceladas') === 'true',
-      obrigacoes: OBRIG.map(([k]) => k).filter(k => fd.has('ob_' + k)),
+      obrigacoes: OBRIG_CAD.map(([k]) => k).filter(k => fd.has('ob_' + k)),
       pasta: (fd.get('pasta') || '').trim().replace(/[\\/]+$/, '') || null,
     };
     // Contador: só os do escritório desta empresa (mudou de escritório = volta para o login do escritório).
@@ -1590,7 +1653,7 @@ async function telaRotina(id, execucaoId = null) {
   const offline = !!pc && !pcOnline(pc);
   const EXE = { pendente: ['pe', 'Aguardando início'], aguardando_pc: ['pe', 'Aguardando o ' + (nomePc || 'computador escolhido')], rodando: ['pe', offline ? nomePc + ' offline' : nomePc ? 'Em andamento no ' + nomePc : 'Em andamento'], concluida: ['ok', 'Concluída'], com_erros: ['pe', 'Concluída com erros'], falhou: ['er', 'Falhou'] };
   await layout(vez, 'rotina', `
-    <div class="top"><div><div class="sub"><a href="#/escritorio/${id}">${h(es.nome)}</a></div><h1>Rotina automática</h1></div><div class="filters">${seletorPc(es, pcs)}</div></div>
+    <div class="top"><div><div class="sub"><a href="#/importacao?esc=${id}">Importação</a> / ${h(es.nome)}</div><h1>Rotina automática</h1></div><div class="filters">${seletorPc(es, pcs)}</div></div>
     <form id="f" class="cols" style="grid-template-columns:1fr 1fr">
       <section class="card pad" style="display:flex;flex-direction:column;gap:16px">
         <h2>Quando rodar</h2>
@@ -1696,7 +1759,7 @@ function naoEncontrado(titulo, texto) {
 }
 
 // ---------- Portal Nacional (NFS-e) ----------
-const telaNacional = criarTelaNacional({ sb, st, h, $, $$, q, n, quando, toast, layout, kpi, confirmar, compOpcoes, compNome, eAdmin, go, semAcento });
+const telaNacional = criarTelaNacional({ sb, st, h, $, $$, q, n, quando, toast, layout, kpi, confirmar, compOpcoes, compNome, go, semAcento, topoImportacao, ligarImportacao, limparCache });
 
 // ---------- roteador ----------
 async function rota() {
@@ -1721,9 +1784,10 @@ async function rota() {
     if (!p.length) return await telaPainel();
     if (p[0] === 'entregas') return await telaEntregas({ esc: params.get('esc') || '', mostrar: params.get('mostrar') || 'todas', busca: params.get('busca') || '' });
     if (p[0] === 'escritorios') return await telaEscritorios();
-    if (p[0] === 'escritorio' && p[1]) { if (params.has('f')) (st.fEsc[p[1]] = st.fEsc[p[1]] || { q: '' }).chip = params.get('f'); return await telaEscritorio(p[1], params.get('aba') || 'empresas'); }
+    if (p[0] === 'importacao') return await telaImportacao(params);
+    if (p[0] === 'escritorio' && p[1]) return await telaEscritorio(p[1], params.get('aba') || 'empresas');
     if (p[0] === 'empresa' && p[1]) return await telaEmpresa(p[1], params);
-    if (p[0] === 'nacional') return await telaNacional(params);
+    if (p[0] === 'nacional') { params.set('fonte', 'portal'); return go('#/importacao?' + params); }   // endereço antigo
     if (p[0] === 'alertas') return await telaAlertas();
     if (p[0] === 'acesso') return await telaAcesso(params);
     if (p[0] === 'atualizacoes') return await telaAtualizacoes();

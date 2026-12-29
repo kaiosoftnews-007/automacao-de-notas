@@ -1,5 +1,5 @@
 // Portal Nacional (NFS-e): notas de serviço tomadas e prestadas. A busca roda na função do Supabase (supabase/functions/nacional).
-import { NACIONAL_URL } from './config.js?v=202612291530';
+import { NACIONAL_URL } from './config.js?v=202612291600';
 
 const SIT = {   // situação: [cor do selo, texto, cor da bolinha]
   importadas: ['ok', 'Com notas', 'g'], sem_movimento: ['sm', 'Sem movimento', 'z'], nao_consultada: ['na', 'Não consultada', 'z'],
@@ -8,10 +8,12 @@ const SIT = {   // situação: [cor do selo, texto, cor da bolinha]
 const FREQ = { mensal: 'Todo mês', semanal: 'Toda semana', diaria: 'Todo dia' };
 const DIAS_ISO = ['Segunda', 'Terça', 'Quarta', 'Quinta', 'Sexta', 'Sábado', 'Domingo'];
 
+// Tem certificado para usar? O da empresa ou o do escritório, conforme o acesso.
+const temCert = (e, temA1) => e.acesso === 'proprio' ? e.tem_a1 : temA1;
 function situacao(e, temA1) {
   if (!e.apta) return 'pendencia';
   if (!e.ativa) return 'desativada';
-  if (!temA1 || e.status === 'procuracao' || e.status === 'certificado') return 'pendencia';
+  if (!temCert(e, temA1) || e.status === 'procuracao' || e.status === 'certificado') return 'pendencia';
   if (e.pendente) return 'andamento';
   if (e.status === 'erro' || e.status === 'limite') return 'erro';
   if (e.tomadas || e.prestadas) return 'importadas';
@@ -20,18 +22,22 @@ function situacao(e, temA1) {
 function detalhe(e, temA1) {
   if (!e.apta) return 'CNPJ ausente ou inválido';
   if (!e.ativa) return '';
-  if (!temA1) return 'Cadastre o certificado A1';
+  if (!temCert(e, temA1)) return e.acesso === 'proprio' ? 'Cadastre o certificado da empresa' : 'Cadastre o A1 do escritório';
   if (e.pendente) return e.mensagem || (e.status === 'na_fila' ? 'Na fila' : 'Lendo as notas do portal');
   return e.mensagem || '';
 }
 const real = c => (c / 100).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
 const partes = r => [['ISS', r?.iss], ['INSS', r?.inss], ['IRRF', r?.irrf], ['PIS/COFINS/CSLL', r?.csll]].filter(x => x[1] > 0).map(([k, v]) => `${k} ${real(v)}`).join(' · ');
 const retEmpresa = e => ({ iss: e.ret_iss, inss: e.ret_inss, irrf: e.ret_irrf, csll: e.ret_csll });
+const data = d => new Date(d).toLocaleDateString('pt-BR', { timeZone: 'America/Sao_Paulo' });
+const diasPara = d => Math.ceil((new Date(d) - Date.now()) / 86400000);
+const vence = d => { if (!d) return ''; const x = diasPara(d); return x <= 0 ? `venceu em ${data(d)}` : x <= 30 ? `vence em ${x} ${x === 1 ? 'dia' : 'dias'}` : `vence em ${data(d)}`; };
+const vencendo = d => !!d && diasPara(d) <= 30;
 const plural = (x, um, varios) => `${x} ${x === 1 ? um : varios}`;
 
 // "f" são as funções do app.js que esta tela usa.
 export function criarTelaNacional(f) {
-  const { sb, st, h, $, $$, q, n, quando, toast, layout, kpi, confirmar, compOpcoes, compNome, eAdmin, go, semAcento } = f;
+  const { sb, st, h, $, $$, q, n, quando, toast, layout, kpi, confirmar, compNome, go, semAcento, topoImportacao, ligarImportacao, limparCache } = f;
   const u = { esc: '', busca: '', chip: 'todas', sel: new Set() };
 
   async function chamar(acao, dados = {}, arquivo = false) {
@@ -59,7 +65,8 @@ export function criarTelaNacional(f) {
   // Uma ação por vez: trava o botão, avisa e redesenha.
   async function agir(bt, acao, dados, texto) {
     bt.disabled = true;
-    try { const r = await chamar(acao, dados); toast(typeof texto === 'function' ? texto(r) : texto); await st.nacional(); return true; }
+    const onde = location.hash;
+    try { const r = await chamar(acao, dados); limparCache(); toast(typeof texto === 'function' ? texto(r) : texto); if (location.hash === onde) await st.nacional(); return true; }
     catch (e) { toast(e.message); bt.disabled = false; return false; }
   }
 
@@ -99,85 +106,121 @@ export function criarTelaNacional(f) {
       @page{size:A4 landscape;margin:12mm}body{font:12px system-ui,sans-serif;color:#172033}h1{font-size:18px;margin:0}p{color:#5A6678;margin:4px 0 12px}table{width:100%;border-collapse:collapse}
       th{background:#1F3864;color:#fff;text-align:left}th,td{padding:6px 8px;border-bottom:1px solid #DDE3EA}td.c,th.c{text-align:center}tr{break-inside:avoid}*{print-color-adjust:exact;-webkit-print-color-adjust:exact}</style>
       <h1>NFS-e do Portal Nacional · ${compNome(st.comp)}</h1><p>${h(nomeEsc)} · ${plural(lista.length, 'empresa', 'empresas')} · emitido em ${new Date().toLocaleString('pt-BR')}</p>
-      <table><thead><tr><th>Código</th><th>Empresa</th><th>CNPJ</th><th>Situação</th><th class="c">Tomadas</th><th class="c">Prestadas</th><th>Retido</th><th>Observação</th></tr></thead><tbody>
+      <table><thead><tr><th>Código</th><th>Empresa</th><th>CNPJ</th><th>Acesso</th><th>Situação</th><th class="c">Tomadas</th><th class="c">Prestadas</th><th>Retido</th><th>Observação</th></tr></thead><tbody>
       ${lista.map(e => { const sem = !e.concluida_em; const c = (v, x) => !v && sem ? '—' : v + (x ? ` (${plural(x, 'cancelada', 'canceladas')})` : '');
-        return `<tr><td>${h(e.codigo || '—')}</td><td>${h(e.nome)}</td><td>${h(e.cnpj || '—')}</td><td>${SIT[situacao(e, temA1)][1]}</td><td class="c">${c(e.tomadas, e.tomadas_canceladas)}</td><td class="c">${c(e.prestadas, e.prestadas_canceladas)}</td><td>${e.ret_total ? real(e.ret_total) + '<br>' + partes(retEmpresa(e)) : '—'}</td><td>${h(detalhe(e, temA1) || '—')}</td></tr>`; }).join('')}</tbody></table></html>`);
+        return `<tr><td>${h(e.codigo || '—')}</td><td>${h(e.nome)}</td><td>${h(e.cnpj || '—')}</td><td>${!e.ativa ? '—' : e.acesso === 'proprio' ? 'Certificado próprio' : 'Procuração'}</td><td>${SIT[situacao(e, temA1)][1]}</td><td class="c">${c(e.tomadas, e.tomadas_canceladas)}</td><td class="c">${c(e.prestadas, e.prestadas_canceladas)}</td><td>${e.ret_total ? real(e.ret_total) + '<br>' + partes(retEmpresa(e)) : '—'}</td><td>${h(detalhe(e, temA1) || '—')}</td></tr>`; }).join('')}</tbody></table></html>`);
     w.document.close(); w.focus(); setTimeout(() => w.print(), 300);
   }
 
+  const lerPfx = async arq => btoa(Array.from(new Uint8Array(await arq.arrayBuffer()), b => String.fromCharCode(b)).join(''));
+  const CAMPOS_A1 = `<label class="f">Arquivo (.pfx ou .p12)<input type="file" name="arq" accept=".pfx,.p12" style="padding:9px 12px"></label>
+      <label class="f">Senha do certificado<input type="password" name="senha" autocomplete="off" maxlength="256"></label>`;
+
   function trocarCertificado() {
-    const j = janela('Certificado A1 do escritório', `<form id="fa1" style="display:flex;flex-direction:column;gap:14px">
-      <label class="f">Arquivo (.pfx ou .p12)<input type="file" name="arq" accept=".pfx,.p12" required style="padding:9px 12px"></label>
-      <label class="f">Senha do certificado<input type="password" name="senha" autocomplete="off" maxlength="256"></label>
+    const j = janela('Certificado A1 do escritório', `<form id="fa1" style="display:flex;flex-direction:column;gap:14px">${CAMPOS_A1}
       <div class="msg err" id="ea1" hidden></div>
       <div style="display:flex;gap:10px;justify-content:flex-end"><button type="button" class="btn" id="ca1">Cancelar</button><button class="btn p">Salvar certificado</button></div></form>`);
     const erro = m => { const x = j.querySelector('#ea1'); x.textContent = m; x.hidden = false; };
     j.querySelector('#ca1').onclick = () => j.remove();
     j.querySelector('#fa1').onsubmit = async ev => {
       ev.preventDefault();
-      const arq = ev.target.arq.files[0], bt = ev.target.querySelector('.btn.p');
+      const fm = ev.target, arq = fm.arq.files[0], bt = fm.querySelector('.btn.p');
       if (!arq || arq.size > 250000) return erro('Escolha um certificado A1 de até 250 KB.');
       bt.disabled = true;
       try {
-        const pfx = btoa(Array.from(new Uint8Array(await arq.arrayBuffer()), b => String.fromCharCode(b)).join(''));
-        await chamar('configurar', { pfx, senha: ev.target.senha.value });
+        await chamar('configurar', { pfx: await lerPfx(arq), senha: fm.senha.value });
         j.remove(); toast('Certificado salvo.'); await st.nacional();
       } catch (e) { erro(e.message); bt.disabled = false; }
     };
   }
 
-  return async function telaNacional(params) {
+  // Procuração (A1 do escritório) ou certificado da própria empresa.
+  function editarAcesso(e, comecar = e.acesso) {
+    const opcao = (v, t, d, extra = '') => `<div class="opcao"><label class="chk" style="align-items:flex-start"><input type="radio" name="acesso" value="${v}" ${comecar === v ? 'checked' : ''} style="margin-top:2px"><span><b>${t}</b><div class="sub">${d}</div></span></label>${extra}</div>`;
+    const j = janela('Acesso ao Portal Nacional', `<div class="sub">${h(e.nome)} · ${h(e.cnpj)}</div><form id="fac" style="display:flex;flex-direction:column;gap:14px">
+      ${opcao('procuracao', 'Procuração', 'Busca com o A1 do escritório.')}
+      ${opcao('proprio', 'Certificado da própria empresa', 'Para quem não tem procuração.', `<div id="cprop" style="display:flex;flex-direction:column;gap:12px">${e.tem_a1 ? `<div class="sub">Já tem certificado, ${vence(e.a1_validade)}. Escolha um arquivo só para trocar.</div>` : ''}${CAMPOS_A1}</div>`)}
+      <div class="msg" id="eac" hidden></div>
+      <div style="display:flex;gap:10px;justify-content:flex-end;flex-wrap:wrap">${e.ativa ? '<button type="button" class="btn del-o" id="dac" style="margin-right:auto">Desligar do Portal</button>' : ''}<button type="button" class="btn" id="cac">Cancelar</button><button class="btn p" id="sac">Salvar</button></div></form>`, 540);
+    const fm = j.querySelector('#fac'), aviso = (m, ok) => { const x = j.querySelector('#eac'); x.hidden = !m; x.textContent = m; x.className = 'msg ' + (ok ? 'ok' : 'err'); };
+    const proprio = () => fm.acesso.value === 'proprio';
+    const mudar = () => { j.querySelector('#cprop').hidden = !proprio(); aviso(!proprio() && e.tem_a1 ? 'Ao salvar, o certificado desta empresa é apagado do painel.' : ''); };
+    fm.querySelectorAll('[name=acesso]').forEach(x => { x.onchange = mudar; }); mudar();
+    // Com arquivo e senha preenchidos, já confere se é da empresa certa.
+    let vezConf = 0;
+    const conferir = async () => {
+      const arq = fm.arq.files[0], minha = ++vezConf; if (!arq || !fm.senha.value) return;
+      if (arq.size > 250000) return aviso('Escolha um certificado A1 de até 250 KB.');
+      try { const x = await chamar('acesso', { empresa: e.id, acesso: 'proprio', pfx: await lerPfx(arq), senha: fm.senha.value, conferir: true }); if (minha === vezConf && proprio()) aviso(`Certificado confere com o CNPJ da empresa. Vence em ${data(x.validade)}.`, true); }
+      catch (x) { if (minha === vezConf && proprio()) aviso(x.message); }
+    };
+    fm.arq.onchange = conferir; fm.senha.onchange = conferir;
+    j.querySelector('#cac').onclick = () => j.remove();
+    if (j.querySelector('#dac')) j.querySelector('#dac').onclick = async ev => { if (await agir(ev.currentTarget, 'empresa', { empresa: e.id, ativa: false }, 'Empresa desligada do Portal Nacional.')) j.remove(); };
+    fm.onsubmit = async ev => {
+      ev.preventDefault();
+      const arq = fm.arq.files[0], bt = j.querySelector('#sac');
+      if (proprio() && arq && arq.size > 250000) return aviso('Escolha um certificado A1 de até 250 KB.');
+      bt.disabled = true; vezConf++;
+      try {
+        await chamar('acesso', { empresa: e.id, acesso: fm.acesso.value, ...(proprio() && arq && { pfx: await lerPfx(arq), senha: fm.senha.value }) });
+        limparCache(); j.remove(); toast(proprio() && !arq && !e.tem_a1 ? 'Salvo. Falta cadastrar o certificado da empresa.' : 'Acesso salvo.'); await st.nacional();
+      } catch (x) { aviso(x.message); bt.disabled = false; }
+    };
+  }
+
+  return async function telaNacional(esc, aba) {
     const vez = ++st.vez;
-    const aba = params.get('aba') === 'config' ? 'config' : 'notas';
-    st.nacional = () => telaNacional(params);
+    st.nacional = () => telaNacional(esc, aba);
     const escs = await q(sb.from('escritorios').select('id,nome').order('nome'));
-    const esc = eAdmin() ? (escs.find(e => e.id === (params.get('esc') || u.esc)) || escs[0])?.id : st.perfil.escritorio_id;
     if (esc !== u.esc) { u.esc = esc; u.sel.clear(); u.busca = ''; u.chip = 'todas'; }
     const nomeEsc = escs.find(e => e.id === esc)?.nome || '';
     let p = null, erro = null;
     if (esc) try { p = await chamar('painel', { competencia: comp() }); } catch (e) { erro = e; }
     if (vez !== st.vez) return;
 
-    const topo = (acoes = '') => `<div class="top"><div><h1>Portal Nacional (NFS-e)</h1><div class="sub" style="margin-top:6px">Notas de serviço tomadas e prestadas, direto do Portal Nacional pelo certificado A1</div></div>
-      <div class="filters">${eAdmin() ? `<label class="f">Escritório<select id="nesc">${escs.map(e => `<option value="${e.id}" ${e.id === esc ? 'selected' : ''}>${h(e.nome)}</option>`).join('')}</select></label>` : ''}
-        <label class="f">Competência<select id="comp">${compOpcoes()}</select></label>${acoes}</div></div>
-      <div class="tabs"><button type="button" class="tab ${aba === 'notas' ? 'on' : ''}" data-aba="notas">Notas</button><button type="button" class="tab ${aba === 'config' ? 'on' : ''}" data-aba="config">Certificado e rotina</button></div>`;
-    const ir = (a = aba, x = esc) => { const alvo = `#/nacional?esc=${x}${a === 'config' ? '&aba=config' : ''}`; location.hash === alvo ? st.nacional() : go(alvo); };
+    const topo = (acoes = '') => `${topoImportacao(escs, esc, 'portal', acoes)}
+      <div class="tabs"><button type="button" class="tab ${aba === 'notas' ? 'on' : ''}" data-aba="notas">Notas</button><button type="button" class="tab ${aba === 'config' ? 'on' : ''}" data-aba="config">Certificados e rotina</button></div>`;
     const ligarTopo = () => {
-      if ($('#nesc')) $('#nesc').onchange = e => ir(aba, e.target.value);
+      ligarImportacao(esc);
       $('#comp').onchange = e => { st.comp = e.target.value; u.sel.clear(); st.nacional(); };
-      $$('[data-aba]').forEach(b => b.onclick = () => ir(b.dataset.aba));
+      $$('[data-aba]').forEach(x => x.onclick = () => { if (x.dataset.aba !== aba) go(`#/importacao?fonte=portal&esc=${esc}${x.dataset.aba === 'config' ? '&aba=config' : ''}`); });
     };
 
     st.reexibir = aba === 'notas' ? st.nacional : null;   // formulário não se redesenha sozinho
     if (!p) {
-      await layout(vez, 'nacional', `${topo()}<section class="card pad" style="display:flex;flex-direction:column;gap:8px"><h2>${!esc ? 'Nenhum escritório cadastrado' : erro.fora ? 'Serviço do Portal Nacional fora do ar' : 'Não foi possível abrir'}</h2>
-        <div class="sub">${!esc ? 'Cadastre um escritório para começar.' : erro.fora ? 'O painel não conseguiu falar com o serviço que busca as NFS-e. O resto do painel funciona normalmente.' : h(erro.message)}</div></section>`);
+      await layout(vez, 'importacao', `${topo()}<section class="card pad" style="display:flex;flex-direction:column;gap:8px"><h2>${!esc ? 'Nenhum escritório cadastrado' : erro.fora ? 'Portal Nacional fora do ar' : 'Não foi possível abrir'}</h2>
+        <div class="sub">${!esc ? 'Cadastre um escritório para começar.' : erro.fora ? 'O painel não conseguiu falar com a busca das NFS-e. A importação da Sefaz funciona normalmente.' : h(erro.message)}</div></section>`);
       return ligarTopo();
     }
     const E = p.empresas, sit = e => situacao(e, p.tem_a1), conta = k => E.filter(e => sit(e) === k).length, soma = k => E.reduce((s, e) => s + e[k], 0);
 
     if (aba === 'config') {
+      const proprias = E.filter(e => e.ativa && e.acesso === 'proprio'), algum = p.tem_a1 || proprias.some(e => e.tem_a1);
       const aptas = E.filter(e => e.apta), ativas = E.filter(e => e.ativa && e.apta).length;
-      await layout(vez, 'nacional', `${topo()}
+      await layout(vez, 'importacao', `${topo()}
         <div class="cols" style="grid-template-columns:1fr 1fr">
           <div style="display:flex;flex-direction:column;gap:24px">
-            <section class="card pad" style="display:flex;flex-direction:column;gap:14px"><h2>Certificado A1 do escritório</h2><div><span class="pill ${p.tem_a1 ? 'ok' : 'pe'}">${p.tem_a1 ? 'Cadastrado' : 'Não cadastrado'}</span></div>
-              <div class="sub">Um certificado por escritório. Ele consulta as empresas que deram procuração. O arquivo e a senha ficam cifrados e não voltam para a tela.</div>
+            <section class="card pad" style="display:flex;flex-direction:column;gap:14px"><h2>Certificado A1 do escritório</h2><div><span class="pill ${p.tem_a1 ? 'ok' : 'pe'}">${p.tem_a1 ? 'Cadastrado' : 'Não cadastrado'}</span> ${p.tem_a1 && p.a1_validade ? `<span class="sub ${vencendo(p.a1_validade) ? 'er-t' : ''}" style="margin-left:8px">${vence(p.a1_validade)}</span>` : ''}</div>
+              <div class="sub">Usado nas empresas com acesso por procuração. Fica cifrado e não volta para a tela; a senha não é guardada.</div>
               <div style="display:flex;gap:10px"><button type="button" class="btn ${p.tem_a1 ? '' : 'p'}" id="a1">${p.tem_a1 ? 'Trocar certificado' : 'Cadastrar certificado'}</button>${p.tem_a1 ? '<button type="button" class="btn del-o" id="a1x">Remover</button>' : ''}</div></section>
-            <section class="card pad" style="display:flex;flex-direction:column;gap:14px"><h2>Empresas</h2><div class="sub">${ativas} de ${E.length} habilitadas. Entram todas as que têm CNPJ, inclusive as de serviço sem IE. Para desligar uma, use a aba Notas.</div>
+            <section class="card pad" style="display:flex;flex-direction:column;gap:14px"><h2>Empresas</h2><div class="sub">${ativas} de ${E.length} habilitadas. Entram todas as que têm CNPJ, inclusive as de serviço sem IE. Para desligar uma, clique no acesso dela na aba Notas.</div>
               <div><button type="button" class="btn" id="todas" ${ativas < aptas.length ? '' : 'disabled'}>Habilitar todas as empresas com CNPJ</button></div></section>
           </div>
           <form class="card pad" id="frot" style="display:flex;flex-direction:column;gap:14px"><h2>Busca automática</h2>
-            <label class="chk"><input type="checkbox" name="diaria" ${p.diaria ? 'checked' : ''} ${p.tem_a1 ? '' : 'disabled'}>Buscar sozinho nas empresas habilitadas</label>
+            <label class="chk"><input type="checkbox" name="diaria" ${p.diaria ? 'checked' : ''} ${algum ? '' : 'disabled'}>Buscar sozinho nas empresas habilitadas</label>
             <div class="g2"><label class="f">Frequência<select name="frequencia">${Object.entries(FREQ).map(([k, l]) => `<option value="${k}" ${k === p.frequencia ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
               <label class="f" id="bdia"><span id="ldia"></span><select name="dia"></select></label></div>
             <div class="g2"><label class="f">Horário (Brasília)<input type="time" name="horario" required value="${h(p.horario || '08:00')}"></label>
               <label class="f">A partir de<input type="date" name="inicia" value="${h(p.inicia_em || '')}"></label></div>
             <div class="sub">Cada busca traz tudo o que é novo no portal. Depois é só escolher a competência na aba Notas.</div>
-            <div><button class="btn p" ${p.tem_a1 ? '' : 'disabled title="Cadastre o certificado primeiro"'}>Salvar rotina</button></div></form>
-        </div>`);
+            <div><button class="btn p" ${algum ? '' : 'disabled title="Cadastre o certificado primeiro"'}>Salvar rotina</button></div></form>
+        </div>
+        <section class="card tbl-wrap"><div class="pad" style="padding-bottom:8px"><h2>Empresas com certificado próprio</h2></div>${proprias.length ? `<table class="tbl"><thead><tr><th>Cód.</th><th>Empresa</th><th>CNPJ</th><th>Certificado</th><th data-nosort></th></tr></thead><tbody>
+          ${proprias.map(e => `<tr><td>${h(e.codigo || '—')}</td><td><b>${h(e.nome)}</b></td><td>${h(e.cnpj)}</td><td data-ord="${e.a1_validade ? new Date(e.a1_validade).getTime() : 0}">${e.tem_a1 ? `<span class="${vencendo(e.a1_validade) ? 'er-t' : ''}">${vence(e.a1_validade)}</span>` : '<span class="pill pe">Falta cadastrar</span>'}</td><td><div class="acts"><button type="button" class="btn s ${e.tem_a1 ? '' : 'p'}" data-acesso="${e.id}">${e.tem_a1 ? 'Trocar' : 'Cadastrar A1'}</button></div></td></tr>`).join('')}</tbody></table>`
+          : '<div class="empty">Nenhuma. Na aba Notas, clique no acesso da empresa para trocar de procuração para certificado próprio.</div>'}</section>`);
       ligarTopo();
+      $$('[data-acesso]').forEach(x => x.onclick = () => editarAcesso(E.find(e => e.id === x.dataset.acesso)));
       const fr = $('#frot');
       const dias = v => {
         const k = fr.frequencia.value; $('#bdia').hidden = k === 'diaria'; $('#ldia').textContent = k === 'semanal' ? 'Dia da semana' : 'Dia do mês';
@@ -186,45 +229,50 @@ export function criarTelaNacional(f) {
       dias(p.dia_mes); fr.frequencia.onchange = () => dias(1);
       fr.onsubmit = ev => { ev.preventDefault(); agir(fr.querySelector('.btn.p'), 'configurar', { diaria: fr.diaria.checked, frequencia: fr.frequencia.value, dia_mes: +fr.dia.value, horario: fr.horario.value.slice(0, 5), inicia_em: fr.inicia.value || null }, 'Rotina salva.'); };
       $('#a1').onclick = trocarCertificado;
-      if ($('#a1x')) $('#a1x').onclick = async ev => { const bt = ev.currentTarget; if (await confirmar('Remover o certificado?', 'A busca automática é desligada. As notas já baixadas continuam no painel.', 'Remover')) agir(bt, 'configurar', { remover: true }, 'Certificado removido.'); };
+      if ($('#a1x')) $('#a1x').onclick = async ev => { const bt = ev.currentTarget; if (await confirmar('Remover o certificado?', 'As empresas por procuração param de ser buscadas. As notas já baixadas continuam no painel.', 'Remover')) agir(bt, 'configurar', { remover: true }, 'Certificado removido.'); };
       $('#todas').onclick = ev => agir(ev.currentTarget, 'empresa', { todas: true }, r => `${plural(r.novos, 'empresa habilitada', 'empresas habilitadas')}.`);
       return;
     }
 
     // ---- aba Notas ----
     for (const id of [...u.sel]) if (!E.some(e => e.id === id && e.ativa)) u.sel.delete(id);
-    const temNotas = e => e.tomadas + e.prestadas > 0, ret = soma('ret_total'), com = E.filter(temNotas).length, acao = conta('erro') + conta('pendencia');
+    const temNotas = e => e.tomadas + e.prestadas > 0, ret = soma('ret_total'), com = E.filter(temNotas).length;
+    const proc = E.filter(e => e.ativa && e.acesso !== 'proprio'), prop = E.filter(e => e.ativa && e.acesso === 'proprio');
+    const faltaA1 = prop.filter(e => !e.tem_a1).length, vencem = prop.filter(e => e.tem_a1 && vencendo(e.a1_validade)).length;
     const canc = k => soma(k + '_canceladas') ? plural(soma(k + '_canceladas'), 'cancelada', 'canceladas') : 'nenhuma cancelada';
-    const passa = { todas: () => true, com: temNotas, tomadas: e => e.tomadas > 0, prestadas: e => e.prestadas > 0, retencao: e => e.ret_total > 0, acao: e => ['erro', 'pendencia'].includes(sit(e)) };
+    const passa = { todas: () => true, com: temNotas, tomadas: e => e.tomadas > 0, prestadas: e => e.prestadas > 0, retencao: e => e.ret_total > 0, procuracao: e => e.ativa && e.acesso !== 'proprio', proprio: e => e.ativa && e.acesso === 'proprio' };
     const passaChip = e => (passa[u.chip] || (x => sit(x) === u.chip))(e);
     const cel = (e, k) => { if (!e[k] && !e.concluida_em) return '—';
-      return `${e[k] ? `<button type="button" class="btn s" data-ver="${k}" data-id="${e.id}" aria-label="Ver notas ${k} de ${h(e.nome)}">${n(e[k])}</button>` : '0'}${e[k + '_canceladas'] ? `<div class="info er-t">${plural(e[k + '_canceladas'], 'cancelada', 'canceladas')}</div>` : ''}${e[k + '_em_analise'] ? `<div class="info er-t">${e[k + '_em_analise']} em análise</div>` : ''}`; };
-    const podeBuscar = e => p.tem_a1 && e.ativa && e.apta && !e.pendente;
-    await layout(vez, 'nacional', `${topo(`<button type="button" class="btn p" id="buscar" ${E.some(podeBuscar) ? '' : 'disabled'}>▶ Buscar todas</button>
+      return `${e[k] ? `<button type="button" class="btn s" data-ver="${k}" data-id="${e.id}" aria-label="Ver notas ${k} de ${h(e.nome)}">${n(e[k])}</button>` : '0'}${e[k + '_canceladas'] ? `<div class="info er-t">${plural(e[k + '_canceladas'], 'cancelada', 'canceladas')}</div>` : ''}${e[k + '_em_analise'] ? `<div class="info er-t">${e[k + '_em_analise']} em análise</div>` : ''}${k === 'tomadas' && e.ret_total ? `<div class="info sub" title="${h(partes(retEmpresa(e)))}">${real(e.ret_total)} retido</div>` : ''}`; };
+    const podeBuscar = e => temCert(e, p.tem_a1) && e.ativa && e.apta && !e.pendente;
+    await layout(vez, 'importacao', `${topo(`<button type="button" class="btn p" id="buscar" ${E.some(podeBuscar) ? '' : 'disabled'}>▶ Buscar todas</button>
         <button type="button" class="btn" id="zip" ${com ? '' : 'disabled'}>Baixar ZIP do mês</button>
         <button type="button" class="btn" id="zipc" ${soma('tomadas_canceladas') + soma('prestadas_canceladas') ? '' : 'disabled'}>Cancelamentos</button>
         <button type="button" class="btn" id="rel" ${E.length ? '' : 'disabled'}>Relatório PDF</button>`)}
-      ${p.tem_a1 && E.some(e => e.ativa) ? '' : `<section class="card run" style="grid-template-columns:1fr auto"><div><div class="t">${p.tem_a1 ? 'Nenhuma empresa habilitada' : 'Falta o certificado A1 deste escritório'}</div><div class="d">${p.tem_a1 ? 'Habilite as empresas para poder buscar as notas.' : 'Sem ele não dá para consultar o Portal Nacional.'}</div></div><button type="button" class="btn s p" data-aba="config">Configurar</button></section>`}
+      ${!E.some(e => e.ativa) || (!p.tem_a1 && proc.length) ? `<section class="card run" style="grid-template-columns:1fr auto"><div><div class="t">${!E.some(e => e.ativa) ? 'Nenhuma empresa habilitada' : 'Falta o certificado A1 deste escritório'}</div><div class="d">${!E.some(e => e.ativa) ? 'Habilite as empresas e cadastre o certificado para buscar as notas.' : 'Sem ele, as empresas por procuração não são buscadas.'}</div></div><button type="button" class="btn s p" data-aba="config">Configurar</button></section>` : ''}
       <section class="kpis">
         ${kpi({ ico: 'ok', cor: com ? 'vd' : 'cz', l: 'Com notas', v: com, de: 'de ' + E.length, attrs: 'data-k="com"', on: u.chip === 'com', sub: 'empresas' })}
         ${kpi({ ico: 'entra', l: 'Tomadas (entrada)', v: soma('tomadas'), attrs: 'data-k="tomadas"', on: u.chip === 'tomadas', sub: canc('tomadas') })}
         ${kpi({ ico: 'sai', l: 'Prestadas (saída)', v: soma('prestadas'), attrs: 'data-k="prestadas"', on: u.chip === 'prestadas', sub: canc('prestadas') })}
-        ${kpi({ ico: 'notas', cor: ret ? 'am' : 'cz', l: 'Com imposto retido', v: E.filter(e => e.ret_total > 0).length, attrs: 'data-k="retencao"', on: u.chip === 'retencao', sub: ret ? real(ret) + ' nas tomadas' : 'nenhuma retenção' })}
-        ${kpi({ ico: 'erro', cor: acao ? 'vm' : 'vd', l: 'Precisam de ação', v: acao, attrs: 'data-k="acao"', on: u.chip === 'acao', sub: acao ? 'erro ou pendência' : 'tudo certo' })}
+        ${kpi({ ico: 'troca', cor: 'az', l: 'Por procuração', v: proc.length, attrs: 'data-k="procuracao"', on: u.chip === 'procuracao', sub: p.tem_a1 ? 'A1 do escritório' + (vencendo(p.a1_validade) ? ' · ' + vence(p.a1_validade) : '') : proc.length ? 'falta o A1 do escritório' : 'nenhuma empresa' })}
+        ${kpi({ ico: 'emp', cor: faltaA1 || vencem ? 'am' : prop.length ? 'az' : 'cz', l: 'Certificado próprio', v: prop.length, attrs: 'data-k="proprio"', on: u.chip === 'proprio', sub: [faltaA1 && `${faltaA1} falta cadastrar`, vencem && `${vencem} vencendo`].filter(Boolean).join(' · ') || (prop.length ? 'tudo em dia' : 'nenhuma empresa') })}
       </section>
       <div class="chips"><label class="busca" style="flex:0 1 300px;height:38px"><input id="nq" placeholder="Buscar empresa, código ou CNPJ" aria-label="Buscar empresa" value="${h(u.busca)}"></label>
         <button type="button" class="chip ${u.chip === 'todas' ? 'on' : ''}" data-k="todas">Todas <em>${E.length}</em></button>
+        ${ret ? `<button type="button" class="chip ${u.chip === 'retencao' ? 'on' : ''}" data-k="retencao">Com retenção <em>${E.filter(e => e.ret_total > 0).length}</em></button>` : ''}
         ${Object.entries(SIT).filter(([k]) => conta(k)).map(([k, s]) => `<button type="button" class="chip ${u.chip === k ? 'on' : ''}" data-k="${k}"><i class="${s[2]}"></i>${s[1]} <em>${conta(k)}</em></button>`).join('')}</div>
       <div class="card selbar" id="nsel" hidden><span id="nselq"></span><button type="button" class="btn s p" id="nselb">Buscar selecionadas</button><button type="button" class="btn s" id="nsell">Limpar</button></div>
-      <section class="card tbl-wrap">${E.length ? `<table class="tbl"><thead><tr><th class="chk-col" data-nosort><input type="checkbox" id="nt" aria-label="Selecionar todas"></th><th>Código</th><th>Empresa</th><th>Situação</th><th class="c">Tomadas</th><th class="c">Prestadas</th><th>Retido</th><th data-nosort></th></tr></thead><tbody>
+      <section class="card tbl-wrap">${E.length ? `<table class="tbl"><thead><tr><th class="chk-col" data-nosort><input type="checkbox" id="nt" aria-label="Selecionar todas"></th><th>Código</th><th>Empresa</th><th>Acesso</th><th>Situação</th><th class="c">Tomadas</th><th class="c">Prestadas</th><th data-nosort></th></tr></thead><tbody>
         ${E.map(e => { const s = sit(e), d = detalhe(e, p.tem_a1);
           return `<tr data-linha="${e.id}" class="${s === 'erro' ? 'lin-er' : ''}"><td class="chk-col"><input type="checkbox" data-sel="${e.id}" aria-label="Selecionar ${h(e.nome)}" ${podeBuscar(e) ? '' : 'disabled'} ${u.sel.has(e.id) ? 'checked' : ''}></td><td>${h(e.codigo || '—')}</td>
           <td data-ord="${h(e.nome)}"><b>${h(e.nome)}</b><div class="info sub">${h(e.cnpj || 'Sem CNPJ')}</div></td>
+          <td data-ord="${e.ativa ? e.acesso : ''}">${!e.ativa ? '—' : `<button type="button" class="acesso" data-acesso="${e.id}" title="Clique para mudar o acesso">${e.acesso === 'proprio' ? `<span class="pill ${e.tem_a1 ? 'mu' : 'pe'}">Certificado próprio</span><div class="info ${e.tem_a1 && vencendo(e.a1_validade) ? 'er-t' : 'sub'}">${e.tem_a1 ? vence(e.a1_validade) : 'falta cadastrar'}</div>` : '<span class="pill cont">Procuração</span><div class="info sub">pelo A1 do escritório</div>'}</button>`}</td>
           <td data-ord="${SIT[s][1]}"><span class="pill ${SIT[s][0]}">${SIT[s][1]}</span>${d ? `<div class="info sub" style="max-width:210px" title="${h(d)}">${h(d)}</div>` : e.concluida_em ? `<div class="info sub">${quando(e.concluida_em)}</div>` : ''}</td>
           <td class="c" data-ord="${e.tomadas}">${cel(e, 'tomadas')}</td><td class="c" data-ord="${e.prestadas}">${cel(e, 'prestadas')}</td>
-          <td data-ord="${e.ret_total}">${e.ret_total ? `${real(e.ret_total)}<div class="info sub" title="${h(partes(retEmpresa(e)))}">${h(partes(retEmpresa(e)))}</div>` : '—'}</td>
-          <td><div class="acts">${e.ativa ? `<button type="button" class="btn s" data-buscar="${e.id}" ${podeBuscar(e) ? '' : 'disabled'}>Buscar</button><button type="button" class="btn s" data-zip="${e.id}" ${temNotas(e) ? '' : 'disabled'}>Baixar XMLs</button>` : ''}
-            <button type="button" class="btn s" data-liga="${e.id}" ${e.apta || e.ativa ? '' : 'disabled'}>${e.ativa ? 'Desligar' : 'Habilitar'}</button></div></td></tr>`; }).join('')}
+          <td><div class="acts">${!e.ativa ? `<button type="button" class="btn s" data-liga="${e.id}" ${e.apta ? '' : 'disabled'}>Habilitar</button>`
+            : e.acesso === 'proprio' && !e.tem_a1 ? `<button type="button" class="btn s p" data-acesso="${e.id}">Cadastrar A1</button>`
+            : e.status === 'procuracao' && !e.pendente ? `<button type="button" class="btn s" data-buscar="${e.id}">Buscar</button><button type="button" class="btn s p" data-acesso="${e.id}" data-comecar="proprio">Usar A1 da empresa</button>`
+            : `<button type="button" class="btn s" data-buscar="${e.id}" ${podeBuscar(e) ? '' : 'disabled'}>Buscar</button><button type="button" class="btn s" data-zip="${e.id}" ${temNotas(e) ? '' : 'disabled'}>Baixar XMLs</button>`}</div></td></tr>`; }).join('')}
         </tbody></table><div class="empty" id="nvazio" hidden>Nenhuma empresa com esse filtro.</div>` : '<div class="empty">Nenhuma empresa neste escritório.</div>'}</section>`);
     ligarTopo();
     const achar = id => E.find(e => e.id === id);
@@ -250,6 +298,7 @@ export function criarTelaNacional(f) {
     $$('[data-buscar]').forEach(b => b.onclick = () => buscar(b, [b.dataset.buscar]));
     $$('[data-zip]').forEach(b => b.onclick = () => { const e = achar(b.dataset.zip); baixar('arquivos', { empresa: e.id }, `nfse-${e.codigo || String(e.cnpj || '').replace(/\D/g, '')}-${comp()}.zip`); });
     $$('[data-ver]').forEach(b => b.onclick = () => verNotas(achar(b.dataset.id), b.dataset.ver));
-    $$('[data-liga]').forEach(b => b.onclick = () => { const e = achar(b.dataset.liga); agir(b, 'empresa', { empresa: e.id, ativa: !e.ativa }, e.ativa ? 'Empresa desligada do Portal Nacional.' : 'Empresa habilitada.'); });
+    $$('[data-liga]').forEach(b => b.onclick = () => { const e = achar(b.dataset.liga); agir(b, 'empresa', { empresa: e.id, ativa: true }, 'Empresa habilitada.'); });
+    $$('[data-acesso]').forEach(b => b.onclick = () => editarAcesso(achar(b.dataset.acesso), b.dataset.comecar));
   };
 }

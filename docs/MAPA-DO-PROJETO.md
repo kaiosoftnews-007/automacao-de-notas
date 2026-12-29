@@ -64,9 +64,11 @@ automacao-de-notas/
 | Painel geral (cards, tabela de escritórios) | `telaPainel` |
 | Números por competência (de onde vêm entrada/saída) | `carregarBase` (filtra `downloads` pela competência) |
 | Status de download (OK, Erro, Na fila…) | `statusDownload`, constante `ST_DL` |
-| Visão de entregas (PGDAS, EFD…) | `telaEntregas`, constantes `OBRIG`, `ST_ENT`, `CICLO` |
+| Atividades mensais (Impt. Sefaz, Impt. Portal, PGDAS, EFD…) | `telaEntregas`, `marcarAtividade`, constantes `OBRIG`, `OBRIG_CAD`, `ST_ENT`, `CICLO`; `resumoNacional` (Impt. Portal) |
 | Lista de escritórios / editar escritório | `telaEscritorios`, `editarEscritorio` |
-| Página do escritório (empresas, botões Baixar) | `telaEscritorio` |
+| Importação: topo e troca Sefaz / Portal Nacional | `telaImportacao`, `topoImportacao`, `ligarImportacao` |
+| Importação da Sefaz (empresas, botões Baixar, histórico) | `telaSefaz` |
+| Escritório (cadastro das empresas e usuários) | `telaEscritorio` |
 | Botão **Baixar** / **Baixar agora** (manda para a extensão) | `pedirExecucao` |
 | Cadastro da empresa (IE, pasta mãe, entregas) | `telaEmpresa` |
 | Importar planilha Excel | `importarPlanilha` |
@@ -77,7 +79,7 @@ automacao-de-notas/
 | Rotina (pasta mãe, período) | `telaRotina` |
 | Competência padrão e lista de meses | `compPadrao`, `compOpcoes` |
 | Rotas (endereços #/…) | `rota` |
-| Portal Nacional (NFS-e): notas, certificado e rotina | `web/nacional.js` (endereço do serviço em `web/config.js`) |
+| Importação do Portal Nacional: notas, acesso (procuração ou certificado próprio), certificados e rotina | `web/nacional.js` |
 
 ### Extensão — passo a passo de um download
 | Etapa | Arquivo → função |
@@ -115,6 +117,7 @@ automacao-de-notas/
 | `0006_pasta_da_empresa.sql` | Campo `pasta` (pasta mãe da empresa) |
 | `0039_portal_nacional.sql` | Esquema `nacional`: certificado cifrado, empresas, NFS-e e consultas (só o serviço acessa) |
 | `0040_portal_nacional_fila.sql` | Chaves do Portal Nacional no Vault e disparo da fila a cada minuto (pg_cron + pg_net) |
+| `0041_portal_nacional_certificado_proprio.sql` | Certificado por empresa, vencimento (alerta 30 dias antes) e `nacional_resumo` (Impt. Portal) |
 | `0031_contadores_por_empresa.sql` | Contadores por empresa (`contadores`, `empresas.contador_id`, senha no Vault) + cadastro do escritório RM CONTABILIDADE |
 
 Mudança no banco = novo arquivo `0007_….sql` aqui **e** rodar no SQL Editor do Supabase.

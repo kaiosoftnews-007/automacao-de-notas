@@ -1,6 +1,6 @@
 import { Buffer } from 'node:buffer';
 import { consultarAdn, cnpjAdn, temCnpjAdn, lerDocumentoAdnTolerante, dadosNotaAdn, ErroAdn } from './adn.mjs';
-import { abrirA1, criarTransporte } from './certificado.mjs';
+import { abrirA1, criarTransporte, validadeDoPem } from './certificado.mjs';
 
 const COMP = /^20\d\d-(0[1-9]|1[0-2])$/;
 const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
@@ -15,20 +15,42 @@ const codigoAnalise = `nacional.codigo_evento(ev.chave, ev.xml)`;
 const notaEmAnalise = `(not ${notaCancelada} and coalesce((select ${codigoAnalise} from nacional.documentos ev
   where ev.company_id = x.company_id and ev.cnpj = x.cnpj and ev.chave = x.chave and ev.evento
     and ${codigoAnalise} in ('101103', '105104', '105105') order by ev.nsu desc limit 1) = '101103', false))`;
+// Tem certificado para usar? O da empresa ou o do escritório, conforme o tipo de acesso.
+const temCertificado = `case when n.acesso = 'proprio' then n.a1_cifrado is not null
+  else exists (select 1 from nacional.acesso x where x.office_id = n.office_id and x.a1_cifrado is not null) end`;
 const INTERVALOS_REDE = [2, 5, 15, 30, 60];
 export function criarNfse({ q, tx, exigir, cifrar, decifrar, moduloLiberado, montarZip, zipResposta, pastaEmpresa, mmaaaa, consultar = consultarAdn }) {
-  const conf = async (office) => (await q("select a1_cifrado is not null as tem_a1, diaria, frequencia, dia_mes, inicia_em::text as inicia_em, to_char(hora_rotina, 'HH24:MI') as horario from nacional.acesso where office_id = $1", [office])).rows[0];
+  const conf = async (office) => (await q("select a1_cifrado is not null as tem_a1, a1_validade, diaria, frequencia, dia_mes, inicia_em::text as inicia_em, to_char(hora_rotina, 'HH24:MI') as horario from nacional.acesso where office_id = $1", [office])).rows[0];
   const competencia = (d) => {
     exigir(COMP.test(d.competencia ?? ''), 'Competência inválida.');
     return d.competencia;
   };
+
+  function lerA1(d) {
+    exigir(typeof d.pfx === 'string' && d.pfx.length <= 350_000 && /^[A-Za-z0-9+/]+={0,2}$/.test(d.pfx)
+      && typeof d.senha === 'string' && d.senha.length <= 256, 'Arquivo A1 ou senha inválidos.');
+    let a1;
+    try { a1 = abrirA1(d.pfx, d.senha); } catch (e) { exigir(false, e.message); }
+    // Guarda só a chave e o certificado; a senha do arquivo não é guardada.
+    return { cnpj: a1.cnpj, validade: a1.validade, cifra: cifrar(JSON.stringify({ key: a1.key, cert: a1.cert })) };
+  }
+
+  /** Certificado do escritório cadastrado antes de o vencimento ser guardado: lê uma vez. */
+  async function completarValidade(office, config) {
+    if (!config?.tem_a1 || config.a1_validade) return;
+    try {
+      const { rows: [a] } = await q('select a1_cifrado from nacional.acesso where office_id = $1', [office]);
+      config.a1_validade = validadeDoPem(JSON.parse(decifrar(a.a1_cifrado)).cert);
+      await q('update nacional.acesso set a1_validade = $2 where office_id = $1 and a1_cifrado = $3', [office, config.a1_validade, a.a1_cifrado]);
+    } catch (e) { console.warn('vencimento do certificado não lido:', e.message); }
+  }
 
   async function painel(office, d) {
     const comp = competencia(d);
     const [config, empresas] = await Promise.all([
       conf(office),
       q(`select c.id, c.razao_social as nome, c.codigo as codigo, c.cnpj,
-        coalesce(n.ativa, false) as ativa, n.status, n.mensagem, n.ultima_busca,
+        coalesce(n.ativa, false) as ativa, coalesce(n.acesso, 'procuracao') as acesso, n.a1_cifrado is not null as tem_a1, n.a1_validade, n.status, n.mensagem, n.ultima_busca,
         coalesce(n.proxima_busca is not null and n.status in ('na_fila', 'sincronizando'), false) as pendente,
         s.concluida_em,
         coalesce(t.servicos, 0) as servicos, coalesce(t.tomadas, 0) as tomadas, coalesce(t.prestadas, 0) as prestadas,
@@ -68,7 +90,8 @@ export function criarNfse({ q, tx, exigir, cifrar, decifrar, moduloLiberado, mon
         ) t on true
         where c.escritorio_id = $1 and c.ativa order by c.razao_social`, [office, comp]),
     ]);
-    return { tem_a1: Boolean(config?.tem_a1), diaria: Boolean(config?.diaria), frequencia: config?.frequencia ?? 'mensal', dia_mes: config?.dia_mes ?? 1, inicia_em: config?.inicia_em ?? null, horario: config?.horario ?? null, empresas: empresas.rows.map((e) => ({ ...e, apta: temCnpjAdn(e.cnpj) })) };
+    await completarValidade(office, config);
+    return { tem_a1: Boolean(config?.tem_a1), a1_validade: config?.a1_validade ?? null, diaria: Boolean(config?.diaria), frequencia: config?.frequencia ?? 'mensal', dia_mes: config?.dia_mes ?? 1, inicia_em: config?.inicia_em ?? null, horario: config?.horario ?? null, empresas: empresas.rows.map((e) => ({ ...e, apta: temCnpjAdn(e.cnpj) })) };
   }
 
   async function configurar(office, d) {
@@ -77,41 +100,40 @@ export function criarNfse({ q, tx, exigir, cifrar, decifrar, moduloLiberado, mon
     exigir(d.frequencia === undefined || ['mensal','semanal','diaria'].includes(d.frequencia), 'Frequência inválida.');
     exigir(d.dia_mes === undefined || Number.isInteger(d.dia_mes) && d.dia_mes >= 1 && d.dia_mes <= 31, 'Dia inválido.');
     exigir(d.inicia_em === undefined || d.inicia_em === null || /^20\d\d-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/.test(d.inicia_em), 'Data inicial inválida.');
-    let cifra = null;
-    if (d.pfx !== undefined) {
-      exigir(typeof d.pfx === 'string' && d.pfx.length <= 350_000 && /^[A-Za-z0-9+/]+={0,2}$/.test(d.pfx)
-        && typeof d.senha === 'string' && d.senha.length <= 256, 'Arquivo A1 ou senha inválidos.');
-      let a1;
-      try { a1 = abrirA1(d.pfx, d.senha); } catch (e) { exigir(false, e.message); }
-      cifra = cifrar(JSON.stringify(a1)); // só a chave e o certificado; a senha do arquivo não é guardada
-    }
+    const novo = d.pfx === undefined ? null : lerA1(d);
+    const cifra = novo?.cifra ?? null;
     const remover = d.remover === true;
     await tx(async (c) => {
       await c.query('insert into nacional.acesso (office_id) values ($1) on conflict do nothing', [office]);
       const { rows: [atual] } = await c.query("select a1_cifrado is not null as tem_a1, diaria, frequencia, dia_mes, inicia_em::text as inicia_em, to_char(hora_rotina, 'HH24:MI') as horario from nacional.acesso where office_id = $1 for update", [office]);
-      const diaria = !remover && (d.diaria ?? atual.diaria);
+      const { rows: proprios } = await c.query("select 1 from nacional.empresas where office_id = $1 and ativa and acesso = 'proprio' and a1_cifrado is not null limit 1", [office]);
+      const diaria = (d.diaria ?? atual.diaria) && !(remover && !proprios.length);
       const horario = d.horario ?? atual.horario ?? '08:00';
       const frequencia = d.frequencia ?? atual.frequencia;
       const dia = d.dia_mes ?? atual.dia_mes;
       const inicio = d.inicia_em === undefined ? atual.inicia_em : d.inicia_em;
-      exigir(!diaria || cifra || atual.tem_a1, 'Configure o certificado A1 antes de ativar a rotina.');
+      exigir(!diaria || cifra || atual.tem_a1 || proprios.length, 'Cadastre um certificado A1 antes de ativar a rotina.');
       await c.query(`update nacional.acesso
-        set a1_cifrado = case when $4 then null else coalesce($2, a1_cifrado) end, diaria = $3, hora_rotina = $5::time, frequencia = $6, dia_mes = $7, inicia_em = $8::date
-        where office_id = $1`, [office, cifra, diaria, remover, horario, frequencia, dia, inicio]);
-      if (remover || (atual.diaria && !diaria)) {
-        await c.query(`update nacional.empresas set proxima_busca = null,
-          status = case when $2 then 'certificado' else status end,
-          mensagem = case when $2 then 'Certificado removido.' else mensagem end
-          where office_id = $1 and ($2 or status in ('ok', 'nao_consultada', 'procuracao', 'certificado'))`, [office, remover]);
+        set a1_cifrado = case when $4 then null else coalesce($2, a1_cifrado) end, diaria = $3, hora_rotina = $5::time, frequencia = $6, dia_mes = $7, inicia_em = $8::date,
+          a1_validade = case when $4 then null when $2::text is null then a1_validade else $9::timestamptz end,
+          a1_aviso = case when $4 or $2::text is not null then 0 else a1_aviso end
+        where office_id = $1`, [office, cifra, diaria, remover, horario, frequencia, dia, inicio, novo?.validade ?? null]);
+      if (remover) {
+        await c.query(`update nacional.empresas set proxima_busca = null, status = 'certificado', mensagem = 'Certificado do escritório removido.'
+          where office_id = $1 and acesso = 'procuracao'`, [office]);
+      }
+      if (atual.diaria && !diaria) {
+        await c.query(`update nacional.empresas set proxima_busca = null
+          where office_id = $1 and status in ('ok', 'nao_consultada', 'procuracao', 'certificado')`, [office]);
       }
       if (remover || cifra) {
         await c.query(`update nacional.empresas set falhas_rede = 0
-          where office_id = $1 and falhas_rede > 0`, [office]);
+          where office_id = $1 and falhas_rede > 0 and acesso = 'procuracao'`, [office]);
       }
       if (!remover && cifra) {
         await c.query(`update nacional.empresas
           set consultar_apos = null, proxima_busca = null, status = 'nao_consultada', mensagem = null
-          where office_id = $1 and status = 'certificado'`, [office]);
+          where office_id = $1 and status = 'certificado' and acesso = 'procuracao'`, [office]);
       }
       if (diaria && (!atual.diaria || horario !== atual.horario || frequencia !== atual.frequencia || dia !== atual.dia_mes || inicio !== atual.inicia_em || cifra)) {
         await c.query(`update nacional.empresas
@@ -142,6 +164,8 @@ export function criarNfse({ q, tx, exigir, cifrar, decifrar, moduloLiberado, mon
       on conflict (company_id) do update set cnpj = excluded.cnpj, ativa = excluded.ativa,
         ultimo_nsu = case when n.cnpj = excluded.cnpj then n.ultimo_nsu else 0 end,
         falhas_rede = case when n.cnpj = excluded.cnpj then n.falhas_rede else 0 end,
+        a1_cifrado = case when n.cnpj = excluded.cnpj then n.a1_cifrado end,
+        a1_validade = case when n.cnpj = excluded.cnpj then n.a1_validade end,
         status = case when n.cnpj = excluded.cnpj then n.status else 'nao_consultada' end,
         mensagem = case when n.cnpj = excluded.cnpj then n.mensagem end,
         ultima_busca = case when n.cnpj = excluded.cnpj then n.ultima_busca end,
@@ -153,17 +177,45 @@ export function criarNfse({ q, tx, exigir, cifrar, decifrar, moduloLiberado, mon
     return { ok: true };
   }
 
+  /** Tipo de acesso da empresa: 'procuracao' (A1 do escritório) ou 'proprio' (A1 da empresa). conferir: só valida o arquivo. */
+  async function acesso(office, d) {
+    exigir(UUID.test(d.empresa ?? '') && ['procuracao', 'proprio'].includes(d.acesso), 'Tipo de acesso inválido.');
+    const e = (await q('select cnpj from public.empresas where escritorio_id = $1 and id = $2 and ativa', [office, d.empresa])).rows[0];
+    exigir(e && temCnpjAdn(e.cnpj), 'A empresa precisa ter um CNPJ cadastrado.');
+    const cnpj = cnpjAdn(e.cnpj);
+    let novo = null;
+    if (d.acesso === 'proprio' && d.pfx !== undefined) {
+      novo = lerA1(d);
+      exigir(novo.cnpj, 'Este certificado não é de empresa (e-CNPJ). Use o A1 da própria empresa.');
+      // A matriz e as filiais têm o mesmo começo de CNPJ (8 primeiros).
+      exigir(novo.cnpj.slice(0, 8) === cnpj.slice(0, 8), `Este certificado é de outro CNPJ (${novo.cnpj}). Confira a empresa.`);
+    }
+    if (d.conferir === true) return { ok: true, validade: novo?.validade ?? null };
+    await empresa(office, { empresa: d.empresa, ativa: true });
+    await q(`update nacional.empresas n set acesso = $3,
+        a1_cifrado = case when $3 = 'proprio' then coalesce($4, a1_cifrado) end,
+        a1_validade = case when $3 = 'proprio' then case when $4::text is null then a1_validade else $5::timestamptz end end,
+        a1_aviso = case when $4::text is null and $3 = 'proprio' then a1_aviso else 0 end,
+        falhas_rede = 0, consultar_apos = null, mensagem = null,
+        status = case when status in ('na_fila', 'sincronizando') then status else 'nao_consultada' end
+      where office_id = $1 and company_id = $2`, [office, d.empresa, d.acesso, novo?.cifra ?? null, novo?.validade ?? null]);
+    return { ok: true, validade: novo?.validade ?? null };
+  }
+
   async function enfileirar(office, d) {
     const comp = d.competencia === undefined ? null : competencia(d);
-    exigir((await conf(office))?.tem_a1, 'Configure o certificado A1 do procurador antes de buscar.');
     exigir(d.empresas === null || (Array.isArray(d.empresas) && d.empresas.length <= 1000 && d.empresas.every((id) => UUID.test(id))), 'Seleção de empresas inválida.');
     const r = await q(`update nacional.empresas n set
       proxima_busca = greatest(now(), consultar_apos), status = 'na_fila', mensagem = null, competencia_busca = $3
       from public.empresas c
       where n.office_id = $1 and n.ativa and c.id = n.company_id and c.escritorio_id = n.office_id and c.ativa
         and n.cnpj = ${cnpjSql} and ($2::uuid[] is null or n.company_id = any($2))
-        and n.status not in ('na_fila', 'sincronizando')
+        and n.status not in ('na_fila', 'sincronizando') and ${temCertificado}
         and ($3::text is null or $3 <= to_char(${mesBrasil}, 'YYYY-MM'))`, [office, d.empresas, comp]);
+    if (!r.rowCount) {
+      const { rows } = await q(`select 1 from nacional.empresas n where office_id = $1 and ativa and ($2::uuid[] is null or company_id = any($2)) and ${temCertificado} limit 1`, [office, d.empresas]);
+      exigir(rows.length, 'Cadastre o certificado A1 antes de buscar.');
+    }
     return { novos: r.rowCount };
   }
 
@@ -189,7 +241,7 @@ export function criarNfse({ q, tx, exigir, cifrar, decifrar, moduloLiberado, mon
         continue;
       }
       await tx(async (c) => {
-        const { rows: [e] } = await c.query(`select n.*, a.a1_cifrado, coalesce(a.diaria, false) as diaria, a.hora_rotina, a.frequencia, a.dia_mes, a.inicia_em
+        const { rows: [e] } = await c.query(`select n.*, case when n.acesso = 'proprio' then n.a1_cifrado else a.a1_cifrado end as cifra, coalesce(a.diaria, false) as diaria, a.hora_rotina, a.frequencia, a.dia_mes, a.inicia_em
           from nacional.empresas n join public.empresas c on c.id = n.company_id and c.escritorio_id = n.office_id
           left join nacional.acesso a on a.office_id = n.office_id
           where n.company_id = $1 and n.office_id = $2 and n.ativa and c.ativa and n.cnpj = ${cnpjSql}
@@ -198,21 +250,23 @@ export function criarNfse({ q, tx, exigir, cifrar, decifrar, moduloLiberado, mon
 
         let documentos, cursor = BigInt(e.ultimo_nsu);
         try {
-          const anterior = conexoes.get(office);
-          if (!anterior || anterior.cifra !== e.a1_cifrado) {
+          const proprio = e.acesso === 'proprio', chave = proprio ? id : office;
+          const anterior = conexoes.get(chave);
+          if (!anterior || anterior.cifra !== e.cifra) {
             anterior?.transporte.fechar();
-            conexoes.delete(office);
-            const segredo = decifrar(e.a1_cifrado);
-            if (!segredo) throw new ErroAdn('Configure um certificado A1 para iniciar a busca.', 'certificado', 60);
-            conexoes.set(office, { cifra: e.a1_cifrado, transporte: criarTransporte(JSON.parse(segredo)) });
+            conexoes.delete(chave);
+            const segredo = decifrar(e.cifra);
+            if (!segredo) throw new ErroAdn(proprio ? 'Cadastre o certificado A1 da empresa.' : 'Cadastre o certificado A1 do escritório.', 'certificado', 60);
+            conexoes.set(chave, { cifra: e.cifra, transporte: criarTransporte(JSON.parse(segredo)) });
           }
-          const { transporte } = conexoes.get(office);
+          const { transporte } = conexoes.get(chave);
           const lote = await consultar({ cnpj: e.cnpj, nsu: e.ultimo_nsu }, transporte.requisitar);
           documentos = lote.map((item) => lerDocumentoAdnTolerante(item, e.cnpj));
           for (const doc of documentos) if (doc.erroLeitura) console.warn('NFS-e Nacional: nota ilegível guardada', JSON.stringify({ empresa: id, nsu: doc.nsu, chave: doc.chave, motivo: doc.erroLeitura }));
           for (const doc of documentos) if (BigInt(doc.nsu) > cursor) cursor = BigInt(doc.nsu);
           if (documentos.length && cursor === BigInt(e.ultimo_nsu)) throw new ErroAdn('O ADN devolveu um lote sem avanço do NSU.');
         } catch (err) {
+          if (err?.code === 'procuracao' && e.acesso === 'proprio') err = new ErroAdn('O portal não aceitou este certificado para o CNPJ da empresa.', 'certificado', 60);
           if (!(err instanceof ErroAdn)) console.error('NFS-e Nacional: falha inesperada na busca', JSON.stringify({ empresa: id, nsu: e.ultimo_nsu, erro: String(err?.stack || err).slice(0, 2000) }));
           const motivo = String(err?.message || err || '').replace(/\s+/g, ' ').slice(0, 160);
           const falha = err instanceof ErroAdn ? err
@@ -333,5 +387,5 @@ export function criarNfse({ q, tx, exigir, cifrar, decifrar, moduloLiberado, mon
     return zipResposta(montarZip(itens), cancelamentos ? `nfse-cancelamentos-${comp}.zip` : `nfse-${comp}.zip`);
   }
 
-  return { painel, configurar, empresa, enfileirar, executar, arquivos, documentos, xml };
+  return { painel, configurar, empresa, acesso, enfileirar, executar, arquivos, documentos, xml };
 }
