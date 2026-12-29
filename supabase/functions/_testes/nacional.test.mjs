@@ -15,7 +15,7 @@ import { acharEmpresa, partesDoDrive } from '../nacional/drive.mjs';
 import { driveFalso } from './drive-falso.mjs';
 import { criarAtendimento } from '../nacional/atendimento.mjs';
 import { abrirA1, criarTransporte } from '../nacional/certificado.mjs';
-import { consultarAdn, lerDocumentoAdn } from '../nacional/adn.mjs';
+import { consultarAdn, lerDocumentoAdn, lerDocumentoAdnTolerante } from '../nacional/adn.mjs';
 import { ErroAdn } from '../nacional/adn.mjs';
 
 const fim = []; // conexões e processos fechados no último teste
@@ -46,7 +46,7 @@ test('certificado, fila, notas, cancelamento, ZIP e permissões', { skip: !DB &&
   await q(`insert into escritorios values ('${ESC}','Um',true),('${OUTRO}','Dois',true)`);
   await q(`insert into perfis values ('${ADMIN}','admin',null),('${COMUM}','escritorio','${OUTRO}')`);
   await q(`insert into empresas values ('${E1}','${ESC}','101','ALFA LTDA','11.111.111/0001-11',true),('${E2}','${ESC}','102','BETA LTDA','22.222.222/0001-22',true)`);
-  const lote = [nota(1, chave(1), '99999999000199', CNPJ, '<valores><vServPrest><vServ>1000.00</vServ></vServPrest><trib><tribFed><vRetIRRF>15.00</vRetIRRF></tribFed></trib></valores>'), nota(2, chave(2), CNPJ, '99999999000199'), cancel(3, chave(2))];
+  const lote = [nota(1, chave(1), '99999999000199', CNPJ, '<valores><vServPrest><vServ>1000.00</vServ></vServPrest><trib><tribFed><vRetIRRF>15.00</vRetIRRF></tribFed></trib></valores>'), nota(2, chave(2), CNPJ, '99999999000199'), cancel(3, chave(2)), { NSU: 4, TipoDocumento: 'CNC', ChaveAcesso: null, ArquivoXml: null }];
   const pedidos = [];
   const g = driveFalso(); let fundo = [], continuou = 0;
   const atender = criarAtendimento({ q, tx, chaves: async () => ({ cofre: 'x'.repeat(32), fila: 'segredo' }), origens: ['https://painel.teste'],
@@ -87,7 +87,7 @@ test('certificado, fila, notas, cancelamento, ZIP e permissões', { skip: !DB &&
   assert.equal((await fila('segredo')).status, 202);
   assert.equal((await fila('segredo')).status, 202, 'duas filas juntas: uma só trabalha');
   await executar();
-  assert.deepEqual(pedidos.filter(([c]) => c === CNPJ).map(([, n]) => n), ['0', '3'], 'continua do último NSU');
+  assert.deepEqual(pedidos.filter(([c]) => c === CNPJ).map(([, n]) => n), ['0', '4'], 'continua do último NSU');
 
   const p = await ok('painel', { competencia: '2026-11' });
   assert.equal(p.tem_a1, true); assert.ok(!JSON.stringify(p).includes('a1_cifrado'));
@@ -250,6 +250,13 @@ test('respostas do portal e leitura da nota', async () => {
   await assert.rejects(com(429, null, '7200'), { code: 'limite', espera: 120 });
   await assert.rejects(com(503, null), { code: 'erro' });
   await assert.rejects(com(200, { LoteDFe: [] }), { code: 'erro' });
+  // Chave com letras (NT 009, desde 07/12/2026), documentos que não são nota e item sem chave não travam o lote
+  const nova = '5208707226780706000107000000000002939226125AB9Z00001';
+  assert.equal(lerDocumentoAdn(nota(1, nova.slice(0, 50), CNPJ, '9'), CNPJ).chave.length, 50);
+  assert.deepEqual(lerDocumentoAdnTolerante({ NSU: 7, TipoDocumento: 'CNC', ChaveAcesso: null }, CNPJ), { nsu: '7', ignorar: true });
+  const ruim = lerDocumentoAdnTolerante(nota(8, null, CNPJ, '9'), CNPJ);
+  assert.deepEqual([ruim.nsu, ruim.chave], ['8', 'sem-chave-8']); assert.match(ruim.erroLeitura, /tipo NFSE, NSU 8, chave com 0 posições/);
+  assert.throws(() => lerDocumentoAdnTolerante(nota('x', chave(1), CNPJ, '9'), CNPJ), /Identificação inválida/);
   const d = lerDocumentoAdn(nota(1, chave(1), CNPJ, '99999999000199'), CNPJ);
   assert.deepEqual([d.competencia, d.prestada, d.tomada, d.numero], ['2026-11', true, false, '1']);
 });

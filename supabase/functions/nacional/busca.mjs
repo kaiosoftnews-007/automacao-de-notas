@@ -1,5 +1,5 @@
 import { Buffer } from 'node:buffer';
-import { consultarAdn, cnpjAdn, temCnpjAdn, lerDocumentoAdnTolerante, dadosNotaAdn, ErroAdn } from './adn.mjs';
+import { CHAVE, consultarAdn, cnpjAdn, temCnpjAdn, lerDocumentoAdnTolerante, dadosNotaAdn, ErroAdn } from './adn.mjs';
 import { abrirA1, criarTransporte, validadeDoPem } from './certificado.mjs';
 
 const COMP = /^20\d\d-(0[1-9]|1[0-2])$/;
@@ -288,6 +288,7 @@ export function criarNfse({ q, tx, exigir, cifrar, decifrar, moduloLiberado, mon
         }
 
         for (const doc of documentos) {
+          if (doc.ignorar) continue;
           await c.query(`insert into nacional.documentos (company_id, cnpj, nsu, chave, competence, evento, tomada, prestada, xml, erro_leitura, retencoes, resumo)
             values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) on conflict do nothing`,
           [id, e.cnpj, doc.nsu, doc.chave, doc.competencia ?? null, doc.evento, doc.tomada ?? false, doc.prestada ?? false, doc.xml, doc.erroLeitura ?? null,
@@ -341,7 +342,7 @@ export function criarNfse({ q, tx, exigir, cifrar, decifrar, moduloLiberado, mon
 
   async function xml(office, d) {
     const comp = competencia(d);
-    exigir(UUID.test(d.empresa ?? '') && /^\d{50}$/.test(d.chave ?? ''), 'Nota inválida.');
+    exigir(UUID.test(d.empresa ?? '') && CHAVE.test(d.chave ?? ''), 'Nota inválida.');
     const { rows: [nota] } = await q(`select x.xml ${documentosDoEscritorio}
       and x.chave = $4 and (x.tomada or x.prestada)`, [office, comp, d.empresa, d.chave]);
     exigir(nota, 'XML de NFS-e indisponível para esta empresa.', 404);

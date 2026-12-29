@@ -5,7 +5,8 @@ import { SaxesParser } from 'npm:saxes@6.0.0';
 
 const MAX_XML = 2_000_000;
 const CNPJ = /^[0-9A-Z]{12}\d{2}$/;
-const CHAVE = /^\d{50}$/;
+// Desde 07/12/2026 a chave tem letras (NT 009: código aleatório e CNPJ alfanuméricos).
+export const CHAVE = /^[0-9A-Za-z]{50}$/;
 const CERTIFICADO_ADN = {
   E2210: 'O ADN informou que o certificado A1 é inválido.',
   E2211: 'O ADN informou que o certificado A1 foi revogado.',
@@ -114,12 +115,14 @@ function retencoesNota(campos, nota, dps) {
   return { iss, inss, irrf, csll, total };
 }
 
+const nsuValido = (item) => /^\d{1,18}$/.test(String(item?.NSU ?? '')) && !(typeof item.NSU === 'number' && !Number.isSafeInteger(item.NSU));
+// Sem o valor da chave: só o formato, para achar a causa sem expor a nota.
+const formato = (item) => `tipo ${String(item?.TipoDocumento ?? 'ausente').slice(0, 30)}, NSU ${String(item?.NSU ?? 'ausente').slice(0, 20)}, chave com ${String(item?.ChaveAcesso ?? '').length} posições`;
+
 export function lerDocumentoAdn(item, cnpj) {
   const nsu = String(item.NSU ?? '');
-  const chave = String(item.ChaveAcesso ?? '');
-  if (!/^\d{1,18}$/.test(nsu) || typeof item.NSU === 'number' && !Number.isSafeInteger(item.NSU) || !CHAVE.test(chave)) {
-    throw new Error('Identificação inválida no lote do ADN');
-  }
+  const chave = String(item.ChaveAcesso ?? '').trim();
+  if (!nsuValido(item) || !CHAVE.test(chave)) throw new Error(`Identificação inválida no lote do ADN: ${formato(item)}`);
   const comprimido = Buffer.from(item.ArquivoXml ?? '', 'base64');
   const xml = gunzipSync(comprimido, { maxOutputLength: MAX_XML });
   const evento = normalizar(item.TipoDocumento) === 'EVENTO';
@@ -128,17 +131,19 @@ export function lerDocumentoAdn(item, cnpj) {
 
 /** Como lerDocumentoAdn, mas uma nota ilegível volta marcada (erroLeitura) em vez de derrubar o lote inteiro. */
 export function lerDocumentoAdnTolerante(item, cnpj) {
+  // Sem NSU válido não dá para avançar com segurança: o lote é retomado.
+  if (!nsuValido(item)) throw new Error(`Identificação inválida no lote do ADN: ${formato(item)}`);
+  const nsu = String(item.NSU), tipo = normalizar(item.TipoDocumento);
+  // O ADN também distribui cadastro (CNC), DPS e pedidos de evento: não são notas, só avança.
+  if (['CNC', 'DPS', 'PEDIDOREGISTROEVENTO', 'NENHUM'].includes(tipo)) return { nsu, ignorar: true };
   try {
     return lerDocumentoAdn(item, cnpj);
   } catch (erro) {
-    const nsu = String(item?.NSU ?? '');
-    const chave = String(item?.ChaveAcesso ?? '');
-    // Sem NSU e chave válidos não dá para avançar com segurança: o lote é retomado.
-    if (!/^\d{1,18}$/.test(nsu) || typeof item.NSU === 'number' && !Number.isSafeInteger(item.NSU) || !CHAVE.test(chave)) throw erro;
+    const chave = String(item.ChaveAcesso ?? '').trim();
     const comprimido = Buffer.from(item.ArquivoXml ?? '', 'base64');
     let xml;
     try { xml = gunzipSync(comprimido, { maxOutputLength: MAX_XML }); } catch { xml = comprimido; }
-    return { nsu, chave, xml, evento: normalizar(item.TipoDocumento) === 'EVENTO', competencia: null, tomada: false, prestada: false,
+    return { nsu, chave: CHAVE.test(chave) ? chave : `sem-chave-${nsu}`, xml, evento: tipo === 'EVENTO', competencia: null, tomada: false, prestada: false,
       erroLeitura: String(erro?.message || 'XML ilegível').slice(0, 200) };
   }
 }
