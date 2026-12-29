@@ -110,7 +110,7 @@ automacao-de-notas/
 | `0003` / `0004` | Deixa a extensão registrar downloads e atualizar a execução |
 | `0005_extensao_le_login_sefaz.sql` | Função que entrega o login da Sefaz à extensão (só do escritório do usuário) |
 | `0006_pasta_da_empresa.sql` | Campo `pasta` (pasta mãe da empresa) |
-| `0031_contadores_por_empresa.sql` | Contadores por empresa (`contadores`, `empresas.contador_id`, senha no Vault) + cadastro do escritório RM CONTABILIDADE |
+| `0031_contadores_por_empresa.sql` | Contadores por empresa (`contadores`, `empresas.contador_id`, senha no Vault) (a carga de dados de um escritório cliente saiu do repositório) |
 
 Mudança no banco = novo arquivo `0007_….sql` aqui **e** rodar no SQL Editor do Supabase.
 

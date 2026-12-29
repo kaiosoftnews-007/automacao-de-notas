@@ -1365,39 +1365,57 @@ async function telaAcesso(params) {
 
 // ---------- atualizações da extensão ----------
 const REPO = 'kaiosoftnews-007/automacao-de-notas';
+const JSZIP = 'https://cdn.jsdelivr.net/npm/jszip@3.10.1/+esm';
+// Os arquivos vêm primeiro do próprio site (web/data, gerado por scripts/gerar_zips_extensoes.mjs), que continua
+// funcionando com o repositório privado. O GitHub fica só como reserva para versões publicadas antes disso.
+async function copiarDoSite(JSZip, destino, url, prefixoOrigem, prefixoDestino) {
+  const r = await fetch(url, { cache: 'no-store' });
+  if (!r.ok) return false;
+  const origem = await JSZip.loadAsync(await r.arrayBuffer());
+  const itens = Object.values(origem.files).filter(f => !f.dir && f.name.startsWith(prefixoOrigem) && !/credenciais\.json$/.test(f.name));
+  if (!itens.length) return false;
+  await Promise.all(itens.map(async f => destino.file(prefixoDestino + f.name.slice(prefixoOrigem.length), await f.async('arraybuffer'))));
+  return true;
+}
+async function copiarDoGitHub(destino, ref, filtro, renomear) {
+  const arv = await fetch(`https://api.github.com/repos/${REPO}/git/trees/${encodeURIComponent(ref)}?recursive=1`)
+    .then(r => r.ok ? r.json() : Promise.reject(new Error('arquivos não encontrados no site nem no GitHub (' + r.status + ')')));
+  const arquivos = (arv.tree || []).filter(t => t.type === 'blob' && filtro(t.path));
+  if (!arquivos.length) return false;
+  await Promise.all(arquivos.map(async a => {
+    const r = await fetch(`https://raw.githubusercontent.com/${REPO}/${encodeURIComponent(ref)}/${a.path}`);
+    if (!r.ok) throw new Error('falhou ao baixar ' + a.path);
+    destino.file(renomear(a.path), await r.arrayBuffer());
+  }));
+  return true;
+}
 async function montarZip(v) {
   const [login] = await q(sb.rpc('extensao_login_ler')) || [];
   if (!login?.senha) throw new Error('configure primeiro o login que vai dentro da extensão');
-  const arv = await fetch(`https://api.github.com/repos/${REPO}/git/trees/${encodeURIComponent(v.ref)}?recursive=1`)
-    .then(r => r.ok ? r.json() : Promise.reject(new Error('GitHub não respondeu (' + r.status + ')')));
-  // Só a extensão do Chrome: o organizador (scripts do Windows) é baixado à parte, senão o Windows Defender estranha o zip.
-  const arquivos = (arv.tree || []).filter(t => t.type === 'blob' && t.path.startsWith('extensao/') && !t.path.startsWith('extensao/organizador/') && !/credenciais\.json$/.test(t.path));
-  if (!arquivos.length) throw new Error(`versão ${v.versao} não encontrada no GitHub`);
-  const { default: JSZip } = await import('https://cdn.jsdelivr.net/npm/jszip@3.10.1/+esm');
+  const { default: JSZip } = await import(JSZIP);
   const zip = new JSZip(), pasta = `extensao-automacao-notas-v${v.versao}/`;
-  await Promise.all(arquivos.map(async a => {
-    const r = await fetch(`https://raw.githubusercontent.com/${REPO}/${encodeURIComponent(v.ref)}/${a.path}`);
-    if (!r.ok) throw new Error('falhou ao baixar ' + a.path);
-    zip.file(pasta + a.path.slice('extensao/'.length), await r.arrayBuffer());
-  }));
+  let ok = await copiarDoSite(JSZip, zip, `/data/versoes/automacao-notas-${encodeURIComponent(v.versao)}.zip`, 'extensao/', pasta);
+  if (!ok) {
+    const pub = await fetch('/data/automacao-notas.json', { cache: 'no-store' }).then(r => r.ok ? r.json() : null).catch(() => null);
+    if (pub?.versao === v.versao) ok = await copiarDoSite(JSZip, zip, '/data/automacao-notas.zip', 'extensao/', pasta);
+  }
+  // Só a extensão do Chrome: o organizador (scripts do Windows) é baixado à parte, senão o Windows Defender estranha o zip.
+  if (!ok && v.ref) ok = await copiarDoGitHub(zip, v.ref,
+    p => p.startsWith('extensao/') && !p.startsWith('extensao/organizador/') && !/credenciais\.json$/.test(p),
+    p => pasta + p.slice('extensao/'.length));
+  if (!ok) throw new Error(`versão ${v.versao} não encontrada`);
   zip.file(pasta + 'credenciais.json', JSON.stringify({ email: login.email, senha: login.senha }, null, 2));
   const blob = await zip.generateAsync({ type: 'blob' });
   const link = document.createElement('a'); link.href = URL.createObjectURL(blob); link.download = `extensao-automacao-notas-v${v.versao}.zip`;
   document.body.appendChild(link); link.click(); link.remove(); setTimeout(() => URL.revokeObjectURL(link.href), 60000);
 }
-// Organizador de pastas (Windows): pasta organizador/ do GitHub, na versão mais nova.
+// Organizador de pastas (Windows), na versão mais nova.
 async function baixarOrganizador() {
-  const arv = await fetch(`https://api.github.com/repos/${REPO}/git/trees/main?recursive=1`)
-    .then(r => r.ok ? r.json() : Promise.reject(new Error('GitHub não respondeu (' + r.status + ')')));
-  const arquivos = (arv.tree || []).filter(t => t.type === 'blob' && t.path.startsWith('organizador/'));
-  if (!arquivos.length) throw new Error('organizador não encontrado no GitHub');
-  const { default: JSZip } = await import('https://cdn.jsdelivr.net/npm/jszip@3.10.1/+esm');
-  const zip = new JSZip();
-  await Promise.all(arquivos.map(async a => {
-    const r = await fetch(`https://raw.githubusercontent.com/${REPO}/main/${a.path}`);
-    if (!r.ok) throw new Error('falhou ao baixar ' + a.path);
-    zip.file('organizador-automacao-notas/' + a.path.slice('organizador/'.length), await r.arrayBuffer());
-  }));
+  const { default: JSZip } = await import(JSZIP);
+  const zip = new JSZip(), pasta = 'organizador-automacao-notas/';
+  let ok = await copiarDoSite(JSZip, zip, '/data/organizador-automacao-notas.zip', pasta, pasta);
+  if (!ok) ok = await copiarDoGitHub(zip, 'main', p => p.startsWith('organizador/'), p => pasta + p.slice('organizador/'.length));
+  if (!ok) throw new Error('organizador não encontrado');
   const blob = await zip.generateAsync({ type: 'blob' });
   const link = document.createElement('a'); link.href = URL.createObjectURL(blob); link.download = 'organizador-automacao-notas.zip';
   document.body.appendChild(link); link.click(); link.remove(); setTimeout(() => URL.revokeObjectURL(link.href), 60000);

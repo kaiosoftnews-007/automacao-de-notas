@@ -106,9 +106,12 @@ for (const ext of EXTENSOES) {
   const json = montarJson(ext, pastaAbs);
   const arqZip = path.join(destAbs, `${ext.nome}.zip`);
   const arqJson = path.join(destAbs, `${ext.nome}.json`);
+  // Cópia por versão: o painel baixa versões anteriores daqui, sem depender do GitHub (o repositório pode ficar privado).
+  const arqVersao = path.join(destAbs, 'versoes', `${ext.nome}-${JSON.parse(json).versao}.zip`);
 
   if (conferir) {
-    const zipOk = fs.existsSync(arqZip) && fs.readFileSync(arqZip).equals(zip);
+    const zipOk = fs.existsSync(arqZip) && fs.readFileSync(arqZip).equals(zip)
+      && fs.existsSync(arqVersao) && fs.readFileSync(arqVersao).equals(zip);
     const jsonOk = fs.existsSync(arqJson) && fs.readFileSync(arqJson, 'utf8') === json;
     if (!zipOk || !jsonOk) {
       problemas++;
@@ -120,8 +123,24 @@ for (const ext of EXTENSOES) {
   } else {
     fs.mkdirSync(destAbs, { recursive: true });
     fs.writeFileSync(arqZip, zip);
+    fs.mkdirSync(path.dirname(arqVersao), { recursive: true });
+    fs.writeFileSync(arqVersao, zip);
     fs.writeFileSync(arqJson, json);
     console.log(`${ext.nome}: ${path.relative(RAIZ, arqZip)} (${zip.length} bytes), versão ${JSON.parse(json).versao}`);
+  }
+}
+
+// Organizador de pastas (Windows): mesmo esquema, sem versão. O painel baixa daqui.
+const ORGANIZADOR = { pasta: 'organizador', destino: 'web/data', nome: 'organizador-automacao-notas' };
+{
+  const zip = montarZip(path.join(RAIZ, ORGANIZADOR.pasta), ORGANIZADOR.nome);
+  const arqZip = path.join(RAIZ, ORGANIZADOR.destino, `${ORGANIZADOR.nome}.zip`);
+  if (conferir) {
+    if (fs.existsSync(arqZip) && fs.readFileSync(arqZip).equals(zip)) console.log(`✓ ${ORGANIZADOR.nome}: zip em dia`);
+    else { problemas++; console.error(`✗ ${ORGANIZADOR.nome}: zip desatualizado. Rode: node scripts/gerar_zips_extensoes.mjs`); }
+  } else {
+    fs.writeFileSync(arqZip, zip);
+    console.log(`${ORGANIZADOR.nome}: ${path.relative(RAIZ, arqZip)} (${zip.length} bytes)`);
   }
 }
 
