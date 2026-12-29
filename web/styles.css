@@ -203,3 +203,5 @@ html[data-tema=escuro] .k-az{--kc:#7FA9F0;--kb:#1C2C45}html[data-tema=escuro] .k
 .tnac th,.tnac td{padding-left:8px;padding-right:8px}.tnac .nome{white-space:normal;min-width:170px}.tnac .info{max-width:125px;white-space:normal;overflow:visible}.tnac .nome .info,.tnac .dir .info{max-width:none;white-space:nowrap}.tnac td:last-child{min-width:152px}.tnac td:last-child>div{flex-wrap:wrap;justify-content:flex-end}.tnac .btn.s{padding:0 10px}
 .cont-lin{display:flex;gap:12px;align-items:center;padding:10px 0;border-bottom:1px solid var(--line2)}.cont-lin>div{margin-right:auto;min-width:0}.cont-lin:last-child{border-bottom:0}
 #dfprop:empty{display:none}
+.conf dl{grid-template-columns:repeat(4,1fr);gap:12px}.conf dd{text-align:left;font-size:15px;margin-top:2px}.conf .rh{margin:0;display:flex;justify-content:space-between;align-items:center}.imp-t{display:flex;justify-content:space-between;border-top:1px solid var(--line);padding-top:10px;font-weight:600}@media (max-width:860px){.conf dl{grid-template-columns:1fr 1fr}}
+.imp b{text-align:right}

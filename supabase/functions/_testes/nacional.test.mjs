@@ -107,6 +107,11 @@ test('certificado, fila, notas, cancelamento, ZIP e permissões', { skip: !DB &&
   assert.deepEqual(rel.empresas.map((e) => [e.nome, e.uf, e.recebidas, e.baixadas, Boolean(e.concluida_em)]), [['ALFA LTDA', 'GO', 2, 2, true], ['BETA LTDA', 'GO', 0, 0, false]]);
   const tom = rel.empresas[0].notas.find((x) => x.tipo === 'tomadas');
   assert.deepEqual([tom.numero, tom.parte, tom.valor, tom.retencoes.total, tom.cancelada], ['1', '99999999000199', 100000, 1500, false]);
+  // Retidos do painel: todos os impostos, de tomadas e prestadas; cancelada não conta.
+  await q(`insert into nacional.documentos select company_id, cnpj, 60, '${chave(8)}', competence, false, false, true, xml, null, '{"iss":5000,"inss":1100,"irrf":0,"csll":465,"total":6600}', resumo from nacional.documentos where nsu = 1`);
+  const comRet = (await ok('painel', { competencia: '2026-11' })).empresas.find((e) => e.id === E1);
+  assert.deepEqual([comRet.ret_total, comRet.ret_tomadas, comRet.ret_prestadas, comRet.ret_iss, comRet.ret_inss, comRet.ret_irrf, comRet.ret_csll], [8100, 1500, 6600, 5000, 1100, 1500, 465]);
+  await q('delete from nacional.documentos where nsu = 60');
   assert.equal(rel.empresas[0].notas.find((x) => x.tipo === 'prestadas').cancelada, true);
   await q('update nacional.documentos set resumo = null');
   assert.deepEqual(await ok('relatorio', { competencia: '2026-11' }), rel);

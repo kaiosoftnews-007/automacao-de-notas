@@ -1,6 +1,6 @@
 import { createClient } from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.49.4/+esm';
-import { SUPABASE_URL, SUPABASE_KEY } from './config.js?v=202612292200';
-import { criarTelaNacional } from './nacional.js?v=202612292200';
+import { SUPABASE_URL, SUPABASE_KEY } from './config.js?v=202612292330';
+import { criarTelaNacional } from './nacional.js?v=202612292330';
 
 const sb = createClient(SUPABASE_URL, SUPABASE_KEY);
 // Toda gravação feita pelo painel joga fora os dados guardados (guardado()), para a tela seguinte vir atualizada.

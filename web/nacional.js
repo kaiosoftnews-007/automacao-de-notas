@@ -1,6 +1,6 @@
 // Portal Nacional (NFS-e): notas de serviço tomadas e prestadas. A busca roda na função do Supabase (supabase/functions/nacional).
-import { NACIONAL_URL } from './config.js?v=202612292200';
-import { resumir, relatorioHtml, gerarPdf, zipar } from './relatorio-nfse.js?v=202612292200';
+import { NACIONAL_URL } from './config.js?v=202612292330';
+import { resumir, relatorioHtml, gerarPdf, zipar } from './relatorio-nfse.js?v=202612292330';
 
 const SIT = {   // situação: [cor do selo, texto, cor da bolinha]
   importadas: ['ok', 'Com notas', 'g'], sem_movimento: ['sm', 'Sem movimento', 'z'], nao_consultada: ['na', 'Não consultada', 'z'],
@@ -28,8 +28,8 @@ function detalhe(e, temA1) {
   return e.mensagem || '';
 }
 const real = c => (c / 100).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
-const partes = r => [['ISS', r?.iss], ['INSS', r?.inss], ['IRRF', r?.irrf], ['PIS/COFINS/CSLL', r?.csll]].filter(x => x[1] > 0).map(([k, v]) => `${k} ${real(v)}`).join(' · ');
-const retEmpresa = e => ({ iss: e.ret_iss, inss: e.ret_inss, irrf: e.ret_irrf, csll: e.ret_csll });
+const partes = r => [['ISS', r?.iss], ['INSS', r?.inss], ['IRRF', r?.irrf], ['PIS/COFINS/CSLL', r?.csll],
+  ['Outros', (r?.total || 0) - (r?.iss || 0) - (r?.inss || 0) - (r?.irrf || 0) - (r?.csll || 0)]].filter(x => x[1] > 0).map(([k, v]) => `${k} ${real(v)}`).join(' · ');
 const data = d => new Date(d).toLocaleDateString('pt-BR', { timeZone: 'America/Sao_Paulo' });
 const diasPara = d => Math.ceil((new Date(d) - Date.now()) / 86400000);
 const vence = d => { if (!d) return ''; const x = diasPara(d); return x <= 0 ? `venceu em ${data(d)}` : x <= 30 ? `vence em ${x} ${x === 1 ? 'dia' : 'dias'}` : `vence em ${data(d)}`; };
@@ -101,9 +101,9 @@ export function criarTelaNacional(f) {
       try { r = await chamar('documentos', { competencia: comp(), empresa: e.id, tipo, pagina: p }); }
       catch (x) { j.querySelector('#nl').textContent = x.message; return; }
       j.querySelector('#nl').className = '';
-      j.querySelector('#nl').innerHTML = `<div class="tbl-wrap"><table class="tbl"><thead><tr><th>Número</th><th>Emissão</th><th>Chave de acesso</th>${tipo === 'tomadas' ? '<th>Retido</th>' : ''}<th>Situação</th><th></th></tr></thead><tbody>
+      j.querySelector('#nl').innerHTML = `<div class="tbl-wrap"><table class="tbl"><thead><tr><th>Número</th><th>Emissão</th><th>Chave de acesso</th><th>Retido</th><th>Situação</th><th></th></tr></thead><tbody>
         ${r.notas.map(x => `<tr><td>${h(x.numero || '—')}</td><td>${x.emissao ? new Date(x.emissao).toLocaleDateString('pt-BR') : '—'}</td><td style="white-space:normal;overflow-wrap:anywhere;font-size:12px">${h(x.chave)}</td>
-          ${tipo === 'tomadas' ? `<td>${x.retencoes?.total ? `<b>${real(x.retencoes.total)}</b><div class="sub" style="font-size:12px">${partes(x.retencoes)}</div>` : '—'}</td>` : ''}
+          <td>${x.retencoes?.total ? `<b>${real(x.retencoes.total)}</b><div class="sub" style="font-size:12px">${partes(x.retencoes)}</div>` : '—'}</td>
           <td>${x.cancelada ? '<span class="pill er">Cancelada</span>' : x.em_analise ? '<span class="pill pe" title="A prefeitura ainda vai decidir. Confirme antes de fechar o mês.">Cancelamento em análise</span>' : '<span class="pill ok">Normal</span>'}</td>
           <td><button type="button" class="btn s" data-xml="${h(x.chave)}">XML</button></td></tr>`).join('')}</tbody></table></div>
         <div style="display:flex;gap:10px;justify-content:flex-end;align-items:center;margin-top:12px"><span class="sub">Página ${p + 1}</span><button type="button" class="btn s" id="na" ${p ? '' : 'disabled'}>Anterior</button><button type="button" class="btn s" id="np" ${r.temMais ? '' : 'disabled'}>Próxima</button><button type="button" class="btn s p" id="nf">Fechar</button></div>`;
@@ -387,11 +387,11 @@ export function criarTelaNacional(f) {
     const passaChip = e => (passa[u.chip] || (x => sit(x) === u.chip))(e);
     const cel = (e, k) => { if (!e[k] && !e.concluida_em) return '—';
       return `${e[k] ? `<button type="button" class="btn s" data-ver="${k}" data-id="${e.id}" aria-label="Ver notas ${k} de ${h(e.nome)}">${n(e[k])}</button>` : '0'}`; };
-    // Canceladas: tomadas e prestadas juntas. Retidos: só das tomadas que valem.
+    // Canceladas: tomadas e prestadas juntas. Retidos: todos os impostos, de tomadas e prestadas que valem.
     const cancDe = e => e.tomadas_canceladas + e.prestadas_canceladas, analiseDe = e => e.tomadas_em_analise + e.prestadas_em_analise;
     const celCanc = e => { if (!e.concluida_em && !temNotas(e)) return '—'; const x = cancDe(e), y = analiseDe(e);
       return `<span class="${x ? 'er-t' : ''}" title="${plural(e.tomadas_canceladas, 'tomada', 'tomadas')} · ${plural(e.prestadas_canceladas, 'prestada', 'prestadas')}">${x ? `<b>${n(x)}</b>` : '0'}</span>${y ? `<div class="info er-t">${y} em análise</div>` : ''}`; };
-    const celRet = e => { if (!e.concluida_em && !temNotas(e)) return '—'; return e.ret_total ? `<b>${real(e.ret_total)}</b><div class="info sub" title="${h(partes(retEmpresa(e)))}">${partes(retEmpresa(e)).split(' · ').map(h).join('<br>')}</div>` : real(0); };
+    const celRet = e => { if (!e.concluida_em && !temNotas(e)) return '—'; return e.ret_total ? `<b>${real(e.ret_total)}</b><div class="info sub">Tomados ${real(e.ret_tomadas || 0)}<br>Prestados ${real(e.ret_prestadas || 0)}</div>` : real(0); };
     const podeBuscar = e => temCert(e, p.tem_a1) && e.ativa && e.apta && !e.pendente;
     await layout(vez, 'importacao', `${topo(`<button type="button" class="btn p" id="buscar" ${E.some(podeBuscar) ? '' : 'disabled'}>▶ Buscar todas</button>
         <button type="button" class="btn" id="zip" ${com ? '' : 'disabled'}>Baixar ZIP do mês</button>

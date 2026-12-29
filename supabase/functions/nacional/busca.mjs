@@ -59,6 +59,7 @@ export function criarNfse({ q, tx, exigir, cifrar, decifrar, moduloLiberado, mon
         coalesce(t.tomadas_em_analise, 0) as tomadas_em_analise,
         coalesce(t.prestadas_em_analise, 0) as prestadas_em_analise,
         coalesce(t.tomadas_com_retencao, 0) as tomadas_com_retencao,
+        coalesce(t.ret_tomadas, 0)::float8 as ret_tomadas, coalesce(t.ret_prestadas, 0)::float8 as ret_prestadas,
         coalesce(t.ret_total, 0)::float8 as ret_total, coalesce(t.ret_iss, 0)::float8 as ret_iss,
         coalesce(t.ret_inss, 0)::float8 as ret_inss, coalesce(t.ret_irrf, 0)::float8 as ret_irrf,
         coalesce(t.ret_csll, 0)::float8 as ret_csll
@@ -72,13 +73,14 @@ export function criarNfse({ q, tx, exigir, cifrar, decifrar, moduloLiberado, mon
             count(*) filter (where prestada and cancelada)::int as prestadas_canceladas,
             count(*) filter (where tomada and em_analise)::int as tomadas_em_analise,
             count(*) filter (where prestada and em_analise)::int as prestadas_em_analise,
-            -- Retenções das tomadas que valem (canceladas ficam de fora).
+            -- Retenções das notas que valem, tomadas e prestadas (canceladas ficam de fora).
             count(*) filter (where tomada and not cancelada and ret_total > 0)::int as tomadas_com_retencao,
-            sum(ret_total) filter (where tomada and not cancelada) as ret_total,
-            sum(ret_iss) filter (where tomada and not cancelada) as ret_iss,
-            sum(ret_inss) filter (where tomada and not cancelada) as ret_inss,
-            sum(ret_irrf) filter (where tomada and not cancelada) as ret_irrf,
-            sum(ret_csll) filter (where tomada and not cancelada) as ret_csll
+            sum(ret_total) filter (where not cancelada) as ret_total,
+            sum(ret_total) filter (where tomada and not cancelada) as ret_tomadas, sum(ret_total) filter (where prestada and not cancelada) as ret_prestadas,
+            sum(ret_iss) filter (where not cancelada) as ret_iss,
+            sum(ret_inss) filter (where not cancelada) as ret_inss,
+            sum(ret_irrf) filter (where not cancelada) as ret_irrf,
+            sum(ret_csll) filter (where not cancelada) as ret_csll
           from (
             select x.tomada, x.prestada, ${notaCancelada} as cancelada, ${notaEmAnalise} as em_analise,
               coalesce((x.retencoes->>'total')::bigint, 0) as ret_total, coalesce((x.retencoes->>'iss')::bigint, 0) as ret_iss,
