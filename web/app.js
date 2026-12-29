@@ -1,8 +1,14 @@
 import { createClient } from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.49.4/+esm';
-import { SUPABASE_URL, SUPABASE_KEY } from './config.js?v=202612292000';
-import { criarTelaNacional } from './nacional.js?v=202612292000';
+import { SUPABASE_URL, SUPABASE_KEY } from './config.js?v=202612292100';
+import { criarTelaNacional } from './nacional.js?v=202612292100';
 
 const sb = createClient(SUPABASE_URL, SUPABASE_KEY);
+// Toda gravação feita pelo painel joga fora os dados guardados (guardado()), para a tela seguinte vir atualizada.
+{
+  const from = sb.from.bind(sb), rpc = sb.rpc.bind(sb);
+  sb.from = t => { const c = from(t); for (const m of ['insert', 'update', 'upsert', 'delete']) { const f = c[m]; c[m] = (...a) => { limparCache(); return f.apply(c, a); }; } return c; };
+  sb.rpc = (nome, ...a) => { if (!['nacional_resumo', 'extensao_login_ler'].includes(nome)) limparCache(); return rpc(nome, ...a); };
+}
 const root = document.getElementById('root');
 
 // ---------- constantes ----------
@@ -24,7 +30,7 @@ const DIAS = ['Dom', 'Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb'];
 const ICON = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#142744" stroke-width="2" aria-hidden="true"><path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"/><path d="M14 3v6h6"/><path d="M12 12v6"/><path d="M9 15l3 3 3-3"/></svg>';
 
 // ---------- estado ----------
-const st = { session: null, perfil: null, comp: compPadrao(), vez: 0, cache: new Map(), fEsc: {}, reexibir: null };
+const st = { session: null, perfil: null, comp: compPadrao(), vez: 0, cache: new Map(), partes: new Map(), fEsc: {}, reexibir: null };
 const selecao = {};   // empresas marcadas em cada escritório (IEs), para o botão Baixar selecionadas
 
 function compPadrao() { const d = new Date(); d.setDate(1); d.setMonth(d.getMonth() - 1); return iso(d); }
@@ -133,20 +139,33 @@ function confirmarComSenha(titulo, texto) {
 const go = r => { location.hash = r; };
 
 // ---------- layout ----------
-// Menu, computadores, alertas e o download que está rodando. Fica guardado por 60 s; a atualização automática força.
+// Menu, computadores, alertas e o download que está rodando. Passados 60 s, mostra o que tem e renova por trás.
 function carregarMenu(forcar = false) {
-  if (!forcar && st.menuP && Date.now() - st.menuEm < 60000) return st.menuP;
-  st.menuEm = Date.now();
-  st.menuP = (async () => {
+  if (!forcar && st.menuP) { if (Date.now() - st.menuEm >= 60000) renovarMenu().then(mudou => mudou && redesenhar()); return st.menuP; }
+  st.menuEm = Date.now(); st.principal = null;
+  return st.menuP = buscarMenu();
+}
+// Devolve true se algo do menu mudou.
+function renovarMenu() {
+  const antes = st.menuTxt, p0 = st.menuP; st.menuEm = Date.now();
+  return buscarMenu().then(m => { if (st.menuP !== p0) return false; st.menuP = Promise.resolve(m); return st.menuTxt !== antes; }).catch(() => false);
+}
+// Versão mais nova da extensão: muda pouco, vale 10 min.
+function versaoPrincipal() {
+  if (st.principal && Date.now() - st.principal.em < 600e3) return st.principal.p;
+  const p = Promise.all([sb.from('extensao_versoes').select('versao').eq('principal', true).maybeSingle(), versaoPublicada()])
+    .then(([r, pub]) => pub?.versao && (!r?.data?.versao || cmpVer(pub.versao, r.data.versao) > 0) ? pub.versao : r?.data?.versao || null);
+  st.principal = { em: Date.now(), p }; p.catch(() => { st.principal = null; });
+  return p;
+}
+const txtPcs = pcs => JSON.stringify(pcs.map(p => ({ ...p, ultimo_sinal: pcOnline(p) })));   // o sinal muda todo minuto; só importa online/offline
+function buscarMenu() {
+  return (async () => {
     const desde = new Date(Date.now() - 12 * 3600e3).toISOString();
-    const [al, pcsR, princR, exeR] = await Promise.all([
+    const [al, pcsR, principal, exeR] = await Promise.all([
       sb.from('alertas').select('id', { count: 'exact', head: true }).is('resolvido_em', null),
       sb.from('computadores').select('*').order('nome'),
-      sb.from('extensao_versoes').select('versao').eq('principal', true).maybeSingle().then(async r => {
-        const pub = await versaoPublicada();
-        if (pub?.versao && (!r?.data?.versao || cmpVer(pub.versao, r.data.versao) > 0)) return { data: { versao: pub.versao } };
-        return r;
-      }),
+      versaoPrincipal(),
       sb.from('execucoes').select('id,escritorio_id,status,pc_id,ie,competencia,solicitada_em,iniciada_em,escritorios(nome)')
         .in('status', ['pendente', 'rodando', 'aguardando_pc']).gte('solicitada_em', desde).order('solicitada_em', { ascending: false }).limit(10),
     ]);
@@ -166,16 +185,24 @@ function carregarMenu(forcar = false) {
       const total = rod.ie ? rod.ie.split(',').filter(Boolean).length : (tot?.count || 0);
       return { exe: rod, feitas, total: Math.max(total, feitas), dfFila, aguardandoOrganizador, ult: lista.at(-1) || null };
     }));
-    return { alertas: al?.count || 0, pcs: pcsR?.data || [], principal: princR?.data?.versao || null, exes, vivos };
+    // Download andando de verdade: teve novidade (ou foi pedido) nos últimos 15 min. Só aí o painel atualiza a cada 10 s.
+    st.andando = vivos.some(v => Date.now() - new Date(v.ult?.atualizado_em || v.exe.iniciada_em || v.exe.solicitada_em) < 15 * 60000);
+    const m = { alertas: al?.count || 0, pcs: pcsR?.data || [], principal, exes, vivos };
+    st.menuTxt = JSON.stringify({ ...m, pcs: txtPcs(m.pcs) });
+    return m;
   })();
-  return st.menuP;
 }
 
 // Troca de tela instantânea: mantém o menu e mostra "carregando" enquanto busca os dados
+// (só aparece se demorar mais de 150 ms; com dados guardados a tela nova já abre direto)
 function mostrarCarregando() {
+  clearTimeout(st.espera);
+  st.espera = setTimeout(pintarCarregando, 150);
+  root.querySelector('#side')?.classList.remove('open');
+}
+function pintarCarregando() {
   const m = root.querySelector('main');
   if (m) m.innerHTML = '<div class="esq"><i></i><i></i><i></i><i></i></div><div class="empty" style="padding:40px">Carregando…</div>';
-  const side = root.querySelector('#side'); if (side) side.classList.remove('open');
 }
 
 const ic = d => `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${d}"/></svg>`;
@@ -196,6 +223,7 @@ window.addEventListener('unhandledrejection', e => { if (e.reason === CANCELADA)
 async function layout(vez, ativo, conteudo) {
   const m = await carregarMenu();
   if (vez !== st.vez) throw CANCELADA;
+  clearTimeout(st.espera); st.desenhouEm = Date.now();
   const pcs = m.pcs;
   const atrasados = m.principal ? pcs.filter(p => desatualizado(p, m.principal)).length : 0;
   const parados = pcs.filter(p => p.verificacao_desde && pcOnline(p));
@@ -275,13 +303,32 @@ async function atualizarSozinho(forcar = false) {
   if (!st.reexibir || !st.session) return;
   if (!forcar && (document.hidden || document.querySelector('.modal-fundo') || Date.now() - mexeuEm < 10000 || root.querySelector('details[open]'))) return;
   atualizouEm = Date.now();
+  const chaves = [...st.cache].filter(([, c]) => c.vez === st.vez);
+  if (!forcar && chaves.length) {   // busca de novo o que a tela usa e só redesenha se algo mudou (ou a cada 3 min, por causa dos "há X min")
+    const vez = st.vez;
+    const mudou = await Promise.all([renovarMenu(), ...chaves.map(([k, c]) => renovar(k, c))]);
+    if (vez !== st.vez) return;
+    if (mudou.some(Boolean) || Date.now() - (st.desenhouEm || 0) > 180e3) return redesenhar();
+    const rel = $('#vivo span'); if (rel) rel.textContent = 'Ao vivo · ' + new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
+    return;
+  }
   limparCache(); carregarMenu(true);
   st.quieto = !forcar;
   try { await st.reexibir(); } catch (e) { if (e !== CANCELADA) console.error(e); } finally { st.quieto = false; }
 }
+// Redesenha a tela aberta com os dados já renovados. Espera se a pessoa está digitando ou com uma janela aberta.
+function redesenhar() {
+  clearTimeout(st.redesenho);
+  st.redesenho = setTimeout(async () => {
+    if (!st.reexibir || !st.session) return;
+    const campo = document.activeElement?.matches?.('main input:not([type=checkbox]),main select,main textarea') && Date.now() - mexeuEm < 10000;
+    if (campo || document.querySelector('.modal-fundo') || root.querySelector('details[open]')) { st.redesenho = setTimeout(redesenhar, 3000); return; }
+    st.quieto = true;
+    try { await st.reexibir(); } catch (e) { if (e !== CANCELADA) console.error(e); } finally { st.quieto = false; }
+  }, 80);
+}
 setInterval(() => {
-  const andando = /Baixando|Buscando|Na fila/.test(root.textContent || '');
-  if (Date.now() - atualizouEm >= (andando ? 10000 : 30000)) atualizarSozinho();
+  if (Date.now() - atualizouEm >= (st.andando || st.nacAndando ? 10000 : 30000)) atualizarSozinho();
 }, 10000);
 document.addEventListener('visibilitychange', () => { if (!document.hidden && Date.now() - (st.menuEm || 0) > 30000) atualizarSozinho(); });
 
@@ -491,34 +538,59 @@ function telaNovaSenha() {
 // ---------- dados comuns ----------
 // Os dados de uma tela ficam guardados por 20 s: trocar de aba, filtrar ou voltar não busca tudo de novo.
 // Qualquer gravação (empresa, escritório, pedido de download) limpa o que estava guardado.
-const limparCache = () => st.cache.clear();
-function carregarBase(escritorioId) {
-  const k = (escritorioId || '*') + '|' + st.comp, c = st.cache.get(k);
-  if (c && Date.now() - c.em < 20000) return c.p;
-  const p = buscarBase(escritorioId);
-  st.cache.set(k, { em: Date.now(), p });
-  p.catch(() => st.cache.delete(k));
+function limparCache() { st.cache.clear(); st.partes.clear(); }
+// Dados das telas. Até 20 s: usa o que tem. Até 10 min: mostra o que tem na hora, busca de novo por trás e redesenha se mudou
+// (só nas telas que se redesenham sozinhas: st.reexibir). Mais que isso, ou depois de gravar algo: busca e espera.
+function guardado(k, buscar, txt = JSON.stringify) {
+  const c = st.cache.get(k), idade = c ? Date.now() - c.em : Infinity;
+  if (c) c.vez = st.vez;
+  if (idade < 20e3) return c.p;
+  if (c?.t !== undefined && idade < 600e3 && st.reexibir) { renovar(k, c).then(mudou => mudou && redesenhar()); return c.p; }
+  const n = { em: Date.now(), p: buscar(), buscar, txt, vez: st.vez };
+  st.cache.set(k, n);
+  n.p.then(v => { n.t = txt(v); }, () => { if (st.cache.get(k) === n) st.cache.delete(k); });
+  return n.p;
+}
+// Busca de novo. Devolve true se veio diferente. Se falhar, fica com o que tinha.
+function renovar(k, c) {
+  return c.nova ??= c.buscar().then(v => {
+    if (st.cache.get(k) !== c) return false;   // alguém gravou no meio: a próxima tela busca de novo
+    const t = c.txt(v), mudou = t !== c.t;
+    Object.assign(c, { em: Date.now(), t, ...(mudou && { p: Promise.resolve(v) }) });
+    return mudou;
+  }).catch(() => false).finally(() => { c.nova = null; });
+}
+// Cadastro (escritórios e empresas) muda pouco: na atualização automática vale 1 min.
+function parte(k, buscar) {
+  const c = st.partes.get(k);
+  if (c && Date.now() - c.em < 60e3) return c.p;
+  const p = buscar(); st.partes.set(k, { em: Date.now(), p });
+  p.catch(() => st.partes.delete(k));
   return p;
 }
+function carregarBase(escritorioId) {
+  const comp = st.comp;
+  return guardado('base|' + (escritorioId || '*') + '|' + comp, () => buscarBase(escritorioId, comp));
+}
 // Situação do Portal Nacional na competência, por empresa habilitada: ok, semmov ou pendente. Se falhar, o resto do painel segue.
-async function resumoNacional() {
+async function resumoNacional(comp) {
   const mapa = {};
   for (let de = 0; ; de += 1000) {
-    const { data, error } = await sb.rpc('nacional_resumo', { p_competencia: st.comp }).order('empresa_id').range(de, de + 999);
+    const { data, error } = await sb.rpc('nacional_resumo', { p_competencia: comp }).order('empresa_id').range(de, de + 999);
     if (error) { console.error(error); return mapa; }
     for (const x of data) mapa[x.empresa_id] = x.status;
     if (data.length < 1000) return mapa;
   }
 }
-async function buscarBase(escritorioId) {
+async function buscarBase(escritorioId, comp) {
   const doEsc = c => escritorioId ? c.eq('escritorio_id', escritorioId) : c;
   const emp = () => doEsc(sb.from('empresas').select('*').eq('ativa', true)).order('razao_social').order('id');
-  const dl = () => doEsc(sb.from('downloads').select('empresa_id,tipo,status,qtd_notas,mensagem,atualizado_em').eq('competencia', st.comp)).order('atualizado_em').order('id');
+  const dl = () => doEsc(sb.from('downloads').select('empresa_id,tipo,status,qtd_notas,mensagem,atualizado_em').eq('competencia', comp)).order('atualizado_em').order('id');
   const [escritorios, empresas, downloads, entregas, nacional] = await Promise.all([
-    q(sb.from('escritorios').select('*').order('nome')),
-    todos(emp), todos(dl),
-    todos(() => sb.from('entregas').select('empresa_id,obrigacao,status').eq('competencia', st.comp).order('empresa_id').order('obrigacao')),
-    resumoNacional(),
+    parte('escs', () => q(sb.from('escritorios').select('*').order('nome'))),
+    parte('emps|' + (escritorioId || '*'), () => todos(emp)), todos(dl),
+    todos(() => sb.from('entregas').select('empresa_id,obrigacao,status').eq('competencia', comp).order('empresa_id').order('obrigacao')),
+    resumoNacional(comp),
   ]);
   // último download de cada empresa/tipo
   const dlMap = {};
@@ -675,8 +747,8 @@ async function telaPainel() {
   st.reexibir = telaPainel;
   const [b, alertas, creds] = await Promise.all([
     carregarBase(),
-    q(sb.from('alertas').select('*, escritorios(nome), empresas(razao_social)').is('resolvido_em', null).order('criado_em', { ascending: false }).limit(6)),
-    q(sb.from('credenciais_sefaz').select('escritorio_id,situacao')),
+    guardado('alertas6', () => q(sb.from('alertas').select('*, escritorios(nome), empresas(razao_social)').is('resolvido_em', null).order('criado_em', { ascending: false }).limit(6))),
+    guardado('creds', () => q(sb.from('credenciais_sefaz').select('escritorio_id,situacao'))),
   ]);
   const sit = Object.fromEntries(creds.map(c => [c.escritorio_id, c.situacao]));
   let totE = 0, totS = 0;
@@ -979,7 +1051,9 @@ async function telaImportacao(params) {
 
 async function telaSefaz(id, aba = 'empresas') {
   const vez = ++st.vez;
-  const [b, cred, pcs, conts] = await Promise.all([carregarBase(id), q(sb.from('credenciais_sefaz').select('*').eq('escritorio_id', id).maybeSingle()), carregarPcs(), carregarContadores(id)]);
+  st.reexibir = st.sefaz = () => telaSefaz(id, aba);
+  const [b, cred, pcs, conts] = await Promise.all([carregarBase(id), guardado('cred|' + id, () => q(sb.from('credenciais_sefaz').select('*').eq('escritorio_id', id).maybeSingle())),
+    guardado('pcs', carregarPcs, txtPcs), guardado('conts|' + id, () => carregarContadores(id))]);
   const nomeCont = Object.fromEntries((conts || []).map(c => [c.id, c.nome]));
   const temCont = !!conts?.length;
   const es = b.escritorios.find(e => e.id === id);
@@ -994,7 +1068,6 @@ async function telaSefaz(id, aba = 'empresas') {
   const sel = selecao[id] = selecao[id] || new Set();
   const ORD_DL = { Erro: 0, 'Atenção': 1, 'Na fila': 2, 'Não baixado': 3, OK: 4, Desligado: 5, 'Sem IE': 6 };
   const fe = st.fEsc[id] = st.fEsc[id] || { q: '' }; fe.chip = fe.chip || 'todas'; fe.cont = temCont ? fe.cont || '' : '';
-  st.reexibir = st.sefaz = () => telaSefaz(id, aba);
   const goias = b.empresas.filter(e => e.ie && !eDF(e)), noDF = b.empresas.filter(eDF).length;
   // Goiás entra com CPF e senha do contador; o DF, com o certificado aberto no Chrome.
   const celAcesso = e => {
@@ -1040,7 +1113,7 @@ async function telaSefaz(id, aba = 'empresas') {
       ${linhas}
       </tbody></table><div class="empty" id="fvazio" hidden>Nenhuma empresa com esse filtro. <a href="#" id="flimpar">Limpar filtro</a></div>` : `<div class="empty">Nenhuma empresa ainda. <a href="#/empresa/novo?esc=${id}">Cadastre</a> ou importe sua planilha.</div>`}</div>`;
   } else if (aba === 'downloads') {
-    const dls = await q(sb.from('downloads').select('*, empresas(razao_social)').eq('escritorio_id', id).order('atualizado_em', { ascending: false }).limit(100));
+    const dls = await guardado('hist|' + id, () => q(sb.from('downloads').select('*, empresas(razao_social)').eq('escritorio_id', id).order('atualizado_em', { ascending: false }).limit(100)));
     corpo = `<div class="card tbl-wrap">${dls.length ? `<table class="tbl"><thead><tr><th>Quando</th><th>Empresa</th><th>Competência</th><th>Tipo</th><th class="c">Notas</th><th>Situação</th><th>Detalhe</th></tr></thead><tbody>
       ${dls.map(d => `<tr><td>${quando(d.atualizado_em)}</td><td>${h(d.empresas?.razao_social)}</td><td>${compNome(d.competencia)}</td><td>${d.tipo === 'entrada' ? 'Entrada' : 'Saída'}</td><td class="c">${d.qtd_notas ?? '—'}</td>
         <td><span class="pill ${ST_DL[d.status][0]}">${ST_DL[d.status][1]}</span></td><td class="sub">${h(d.mensagem || d.arquivo || '')}</td></tr>`).join('')}
@@ -1850,7 +1923,7 @@ function naoEncontrado(titulo, texto) {
 }
 
 // ---------- Portal Nacional (NFS-e) ----------
-const telaNacional = criarTelaNacional({ sb, st, h, $, $$, q, n, quando, toast, layout, kpi, confirmar, compOpcoes, compNome, go, semAcento, topoImportacao, ligarImportacao, limparCache, eAdmin });
+const telaNacional = criarTelaNacional({ sb, st, h, $, $$, q, n, quando, toast, layout, kpi, confirmar, compOpcoes, compNome, go, semAcento, topoImportacao, ligarImportacao, limparCache, eAdmin, guardado });
 
 // ---------- roteador ----------
 async function rota() {
@@ -1866,7 +1939,7 @@ async function rota() {
     $('#sair').onclick = () => sb.auth.signOut(); return;
   }
   carregarMenu();
-  st.reexibir = null;
+  st.reexibir = null; st.nacAndando = false;
   mostrarCarregando();
   const [path, qs] = (location.hash.slice(1) || '/').split('?');
   const params = new URLSearchParams(qs || '');
@@ -1895,7 +1968,7 @@ async function rota() {
 window.addEventListener('hashchange', rota);
 sb.auth.onAuthStateChange((evento, session) => {
   st.session = session;
-  if (!session) st.perfil = null;
+  if (!session) { st.perfil = null; st.menuP = null; limparCache(); clearTimeout(st.espera); }   // outro login não vê dados do anterior
   if (evento === 'PASSWORD_RECOVERY') return setTimeout(telaNovaSenha, 0);
   // setTimeout: não chamar o Supabase de dentro do próprio callback (evita travar)
   if (evento === 'SIGNED_IN' && st.perfil && st.perfil.user_id === session?.user?.id && root.querySelector('.app')) return;   // voltar para a aba não recarrega a tela

@@ -1,6 +1,6 @@
 // Portal Nacional (NFS-e): notas de serviço tomadas e prestadas. A busca roda na função do Supabase (supabase/functions/nacional).
-import { NACIONAL_URL } from './config.js?v=202612292000';
-import { resumir, relatorioHtml, gerarPdf, zipar } from './relatorio-nfse.js?v=202612292000';
+import { NACIONAL_URL } from './config.js?v=202612292100';
+import { resumir, relatorioHtml, gerarPdf, zipar } from './relatorio-nfse.js?v=202612292100';
 
 const SIT = {   // situação: [cor do selo, texto, cor da bolinha]
   importadas: ['ok', 'Com notas', 'g'], sem_movimento: ['sm', 'Sem movimento', 'z'], nao_consultada: ['na', 'Não consultada', 'z'],
@@ -38,11 +38,12 @@ const plural = (x, um, varios) => `${x} ${x === 1 ? um : varios}`;
 
 // "f" são as funções do app.js que esta tela usa.
 export function criarTelaNacional(f) {
-  const { sb, st, h, $, $$, q, n, quando, toast, layout, kpi, confirmar, compNome, compOpcoes, eAdmin, go, semAcento, topoImportacao, ligarImportacao, limparCache } = f;
+  const { sb, st, h, $, $$, q, n, quando, toast, layout, kpi, confirmar, compNome, compOpcoes, eAdmin, go, semAcento, topoImportacao, ligarImportacao, limparCache, guardado } = f;
   const u = { esc: '', busca: '', chip: 'todas', sel: new Set() };
   const novoRel = () => ({ sel: null, modelo: 'completo', uf: '', tipo: '', soRetencao: false, porEmpresa: false, busca: '', abertas: new Set() });
   let rel = novoRel();   // escolhas da aba Relatório
 
+  const LEITURA = ['painel', 'documentos', 'relatorio', 'drive', 'arquivos', 'xml'];
   async function chamar(acao, dados = {}, arquivo = false) {
     const { data } = await sb.auth.getSession();
     let r;
@@ -54,6 +55,7 @@ export function criarTelaNacional(f) {
       const erro = (await r.json().catch(() => null))?.erro;
       throw Object.assign(new Error(erro || 'O serviço do Portal Nacional não respondeu.'), { fora: !erro });
     }
+    if (!LEITURA.includes(acao)) limparCache();
     return arquivo ? r : r.json();
   }
   const comp = () => st.comp.slice(0, 7);
@@ -303,15 +305,19 @@ export function criarTelaNacional(f) {
   }
   const doCadastro = e => /^[A-Za-z]:[\\/]+(Meu Drive|My Drive)([\\/]|$)/i.test(e?.pasta || '') ? e.pasta : '';
 
+  const painelDe = (escritorio, competencia) => () => chamar('painel', { escritorio, competencia });
   return async function telaNacional(esc, aba) {
     const vez = ++st.vez;
     st.nacional = () => telaNacional(esc, aba);
-    const escs = await q(sb.from('escritorios').select('id,nome').order('nome'));
+    st.reexibir = aba === 'notas' ? st.nacional : null;   // formulário não se redesenha sozinho
+    const escs = await guardado('escs', () => q(sb.from('escritorios').select('id,nome').order('nome')));
+    if (vez !== st.vez) return;
     if (esc !== u.esc) { u.esc = esc; u.sel.clear(); u.busca = ''; u.chip = 'todas'; rel = novoRel(); }
     const nomeEsc = escs.find(e => e.id === esc)?.nome || '';
     let p = null, erro = null, drv = null;
-    if (esc && aba !== 'relatorio') try { [p, drv] = await Promise.all([chamar('painel', { competencia: comp() }), aba === 'config' ? chamar('drive').catch(() => null) : null]); } catch (e) { erro = e; }
+    if (esc && aba !== 'relatorio') try { [p, drv] = await Promise.all([aba === 'notas' ? guardado(`nac|${esc}|${comp()}`, painelDe(esc, comp())) : chamar('painel', { competencia: comp() }), aba === 'config' ? chamar('drive').catch(() => null) : null]); } catch (e) { erro = e; }
     if (vez !== st.vez) return;
+    st.nacAndando = !!p?.empresas.some(e => e.pendente);   // busca em andamento: o painel atualiza a cada 10 s
 
     const topo = (acoes = '') => aba === 'relatorio' ? topoRelatorio(escs, esc) : `${topoImportacao(escs, esc, 'portal', acoes)}
       <div class="tabs"><button type="button" class="tab ${aba === 'notas' ? 'on' : ''}" data-aba="notas">Notas</button><button type="button" class="tab ${aba === 'config' ? 'on' : ''}" data-aba="config">Certificados e rotina</button></div>`;
@@ -322,7 +328,6 @@ export function criarTelaNacional(f) {
       $$('[data-aba]').forEach(x => x.onclick = () => { if (x.dataset.aba !== aba) go(`#/importacao?fonte=portal&esc=${esc}${x.dataset.aba === 'config' ? '&aba=config' : ''}`); });
     };
 
-    st.reexibir = aba === 'notas' ? st.nacional : null;   // formulário não se redesenha sozinho
     if (aba === 'relatorio' && esc) return abaRelatorio(vez, topo, ligarTopo, nomeEsc);
     if (!p) {
       await layout(vez, 'importacao', `${topo()}<section class="card pad" style="display:flex;flex-direction:column;gap:8px"><h2>${!esc ? 'Nenhum escritório cadastrado' : erro.fora ? 'Portal Nacional fora do ar' : 'Não foi possível abrir'}</h2>

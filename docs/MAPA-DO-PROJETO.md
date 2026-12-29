@@ -79,6 +79,7 @@ automacao-de-notas/
 | Contadores por empresa (cadastro, CPF e senha) | `telaAcesso` (quadro Contadores), `carregarContadores`, `pillContador` |
 | Contador da empresa / coluna e filtro Contador | `telaEmpresa` (campo `contador_id`), `telaEscritorio` |
 | Rotina (pasta mãe, período) | `telaRotina` |
+| Dados guardados, atualização automática e redesenho | `guardado`, `renovar`, `atualizarSozinho`, `redesenhar`, `limparCache` |
 | Competência padrão e lista de meses | `compPadrao`, `compOpcoes` |
 | Rotas (endereços #/…) | `rota` |
 | Importação do Portal Nacional: notas, acesso (procuração ou certificado próprio), certificados e rotina | `web/nacional.js` |
@@ -124,6 +125,7 @@ automacao-de-notas/
 | `0041_portal_nacional_certificado_proprio.sql` | Certificado por empresa, vencimento (alerta 30 dias antes) e `nacional_resumo` (Impt. Portal) |
 | `0042_portal_nacional_relatorio.sql` | Número, nomes e valores de cada NFS-e, para o relatório |
 | `0043_portal_nacional_drive.sql` | Google Drive: credencial, conta por escritório, fila de envio e arquivos salvos |
+| `0045_desempenho_permissoes.sql` | Permissão conferida uma vez por consulta (não por linha) e índices de downloads e alertas |
 | `0031_contadores_por_empresa.sql` | Contadores por empresa (`contadores`, `empresas.contador_id`, senha no Vault) + cadastro do escritório RM CONTABILIDADE |
 
 Mudança no banco = novo arquivo `0007_….sql` aqui **e** rodar no SQL Editor do Supabase.
