@@ -1,5 +1,6 @@
 import { createClient } from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.49.4/+esm';
-import { SUPABASE_URL, SUPABASE_KEY } from './config.js?v=202611121347';
+import { SUPABASE_URL, SUPABASE_KEY } from './config.js?v=202612291500';
+import { criarTelaNacional } from './nacional.js?v=202612291500';
 
 const sb = createClient(SUPABASE_URL, SUPABASE_KEY);
 const root = document.getElementById('root');
@@ -179,7 +180,7 @@ const ic = d => `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" str
 const ICO = {
   painel: 'M3 12l9-8 9 8M5 10v10h14V10', entregas: 'M5 12l4 4 10-10', escritorios: 'M4 21V5h10v16M14 9h6v12M8 9h2M8 13h2M8 17h2',
   alertas: 'M12 3l9 16H3zM12 10v4M12 17h.01', acesso: 'M7 11V7a5 5 0 0110 0v4M5 11h14v10H5z', atualizacoes: 'M12 3v12M7 10l5 5 5-5M4 21h16',
-  rotina: 'M12 7v5l3 2M12 3a9 9 0 100 18 9 9 0 000-18z',
+  rotina: 'M12 7v5l3 2M12 3a9 9 0 100 18 9 9 0 000-18z', nacional: 'M14 3H6v18h12V7zM14 3v4h4M9 13h6M9 17h6',
 };
 const haQuanto = t => {
   if (!t) return '—';
@@ -197,9 +198,9 @@ async function layout(vez, ativo, conteudo) {
   const atrasados = m.principal ? pcs.filter(p => desatualizado(p, m.principal)).length : 0;
   const parados = pcs.filter(p => p.verificacao_desde && pcOnline(p));
   const itens = eAdmin()
-    ? [['#/', 'Painel geral', 'painel'], ['#/entregas', 'Visão de entregas', 'entregas'], ['#/escritorios', 'Escritórios', 'escritorios'],
+    ? [['#/', 'Painel geral', 'painel'], ['#/entregas', 'Visão de entregas', 'entregas'], ['#/escritorios', 'Escritórios', 'escritorios'], ['#/nacional', 'Portal Nacional', 'nacional'],
        ['#/alertas', 'Alertas', 'alertas'], ['#/acesso', 'Acesso à Sefaz', 'acesso'], ['#/atualizacoes', 'Atualizações', 'atualizacoes']]
-    : [['#/escritorio/' + st.perfil.escritorio_id, 'Meu escritório', 'escritorios'], ['#/entregas', 'Entregas', 'entregas'],
+    : [['#/escritorio/' + st.perfil.escritorio_id, 'Meu escritório', 'escritorios'], ['#/entregas', 'Entregas', 'entregas'], ['#/nacional', 'Portal Nacional', 'nacional'],
        ['#/alertas', 'Alertas', 'alertas'], ['#/acesso', 'Acesso à Sefaz', 'acesso'], ['#/rotina/' + st.perfil.escritorio_id, 'Rotina automática', 'rotina']];
   st.itensMenu = itens;
   const estadoPc = p => !pcOnline(p) ? 'offline' : p.verificacao_desde ? 'verificação' :
@@ -277,7 +278,7 @@ async function atualizarSozinho(forcar = false) {
   try { await st.reexibir(); } catch (e) { if (e !== CANCELADA) console.error(e); } finally { st.quieto = false; }
 }
 setInterval(() => {
-  const andando = /Baixando|Na fila/.test(root.textContent || '');
+  const andando = /Baixando|Buscando|Na fila/.test(root.textContent || '');
   if (Date.now() - atualizouEm >= (andando ? 10000 : 30000)) atualizarSozinho();
 }, 10000);
 document.addEventListener('visibilitychange', () => { if (!document.hidden && Date.now() - (st.menuEm || 0) > 30000) atualizarSozinho(); });
@@ -1694,6 +1695,9 @@ function naoEncontrado(titulo, texto) {
     <a class="btn p lk" href="${eAdmin() ? '#/escritorios' : '#/'}" style="display:inline-flex;align-items:center;justify-content:center;text-decoration:none">Voltar</a></div>`);
 }
 
+// ---------- Portal Nacional (NFS-e) ----------
+const telaNacional = criarTelaNacional({ sb, st, h, $, $$, q, n, quando, toast, layout, kpi, confirmar, compOpcoes, compNome, eAdmin, go, semAcento });
+
 // ---------- roteador ----------
 async function rota() {
   const [rp, rq] = (location.hash.slice(1) || '/').split('?');
@@ -1719,6 +1723,7 @@ async function rota() {
     if (p[0] === 'escritorios') return await telaEscritorios();
     if (p[0] === 'escritorio' && p[1]) { if (params.has('f')) (st.fEsc[p[1]] = st.fEsc[p[1]] || { q: '' }).chip = params.get('f'); return await telaEscritorio(p[1], params.get('aba') || 'empresas'); }
     if (p[0] === 'empresa' && p[1]) return await telaEmpresa(p[1], params);
+    if (p[0] === 'nacional') return await telaNacional(params);
     if (p[0] === 'alertas') return await telaAlertas();
     if (p[0] === 'acesso') return await telaAcesso(params);
     if (p[0] === 'atualizacoes') return await telaAtualizacoes();

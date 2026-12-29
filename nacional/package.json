@@ -1,0 +1,8 @@
+{
+  "name": "automacao-de-notas-nacional",
+  "private": true,
+  "type": "module",
+  "scripts": { "start": "node index.mjs", "test": "node --test test/*.test.mjs" },
+  "engines": { "node": ">=22" },
+  "dependencies": { "pg": "^8.13.1", "saxes": "6.0.0" }
+}

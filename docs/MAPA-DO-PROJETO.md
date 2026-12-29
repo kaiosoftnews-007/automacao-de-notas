@@ -47,6 +47,7 @@ automacao-de-notas/
 │  └─ popup.html / popup.js → janelinha do ícone (login manual, escolher escritório)
 ├─ organizador/             → script do Windows que move os ZIPs para as pastas das empresas (baixado à parte em Atualizações)
 ├─ supabase/migrations/     → SQL do banco, em ordem (0001 … 0006)
+├─ nacional/                → serviço do Portal Nacional (NFS-e), roda na VPS (Coolify). Ver nacional/LEIA-ME.md
 ├─ robo/                    → robô antigo em Python (Playwright). Hoje NÃO é usado: a extensão substituiu.
 ├─ wrangler.jsonc           → configuração do Cloudflare (publica a pasta web/)
 └─ docs/MAPA-DO-PROJETO.md  → este arquivo
@@ -75,6 +76,7 @@ automacao-de-notas/
 | Rotina (pasta mãe, período) | `telaRotina` |
 | Competência padrão e lista de meses | `compPadrao`, `compOpcoes` |
 | Rotas (endereços #/…) | `rota` |
+| Portal Nacional (NFS-e): notas, certificado e rotina | `web/nacional.js` (endereço do serviço em `web/config.js`) |
 
 ### Extensão — passo a passo de um download
 | Etapa | Arquivo → função |
@@ -110,6 +112,7 @@ automacao-de-notas/
 | `0003` / `0004` | Deixa a extensão registrar downloads e atualizar a execução |
 | `0005_extensao_le_login_sefaz.sql` | Função que entrega o login da Sefaz à extensão (só do escritório do usuário) |
 | `0006_pasta_da_empresa.sql` | Campo `pasta` (pasta mãe da empresa) |
+| `0039_portal_nacional.sql` | Esquema `nacional`: certificado cifrado, empresas, NFS-e e consultas (só o serviço acessa) |
 | `0031_contadores_por_empresa.sql` | Contadores por empresa (`contadores`, `empresas.contador_id`, senha no Vault) + cadastro do escritório RM CONTABILIDADE |
 
 Mudança no banco = novo arquivo `0007_….sql` aqui **e** rodar no SQL Editor do Supabase.
