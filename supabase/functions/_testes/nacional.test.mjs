@@ -116,6 +116,16 @@ test('certificado, fila, notas, cancelamento, ZIP e permissões', { skip: !DB &&
   assert.deepEqual((await q("select empresa_id, status, tomadas from public.nacional_resumo('2026-11-01') order by empresa_id")).rows.map((x) => [x.status, x.tomadas]), [['ok', 1], ['pendente', 0]]);
   assert.equal((await q("select status from public.nacional_resumo(date_trunc('month', now())::date) where empresa_id = $1", [E1])).rows[0].status, 'pendente', 'mês ainda aberto não fica pronto');
 
+  // Ordem: procuração primeiro, certificado próprio depois (mesmo que tenha entrado antes na fila)
+  await q("update nacional.empresas set ultimo_nsu = 0, consultar_apos = null, status = 'na_fila', proxima_busca = now() - case when acesso = 'proprio' then interval '1 hour' else interval '1 minute' end");
+  pedidos.length = 0; await fila('segredo'); await executar();
+  assert.deepEqual(pedidos.map(([c]) => c), [CNPJ], 'certificado próprio espera');
+  await q("update nacional.empresas set proxima_busca = now() where acesso = 'procuracao'"); await fila('segredo'); await executar();
+  assert.deepEqual(pedidos.map(([c]) => c), [CNPJ, CNPJ], 'ainda espera a procuração terminar');
+  await fila('segredo'); await executar();
+  assert.equal(pedidos.at(-1)[0], '22222222000122', 'depois vem o certificado próprio');
+  await q("update nacional.empresas set consultar_apos = null, proxima_busca = null, status = 'nao_consultada'");
+
   await ok('configurar', { diaria: true, frequencia: 'mensal', dia_mes: 1, horario: '08:00' });
   const ag = (await q(`select to_char(proxima_busca at time zone 'America/Sao_Paulo','DD HH24:MI') d from nacional.empresas where company_id = '${E1}'`)).rows[0].d;
   assert.equal(ag, '01 08:00');

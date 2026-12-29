@@ -222,7 +222,13 @@ export function criarNfse({ q, tx, exigir, cifrar, decifrar, moduloLiberado, mon
   async function executar() {
     const candidatas = (await q(`select n.company_id, n.office_id
       from nacional.empresas n join public.empresas c on c.id = n.company_id and c.escritorio_id = n.office_id
-      where n.ativa and c.ativa and n.cnpj = ${cnpjSql} and n.proxima_busca <= now() order by n.proxima_busca limit 6`)).rows;
+      where n.ativa and c.ativa and n.cnpj = ${cnpjSql} and n.proxima_busca <= now()
+        -- Primeiro as empresas por procuração; as de certificado próprio esperam as do mesmo escritório terminarem.
+        and (n.acesso = 'procuracao' or not exists (select 1 from nacional.empresas p
+          join public.empresas pc on pc.id = p.company_id and pc.ativa and pc.escritorio_id = p.office_id
+          where p.office_id = n.office_id and p.ativa and p.acesso = 'procuracao'
+            and p.status in ('na_fila', 'sincronizando') and p.proxima_busca <= now() + interval '10 seconds'))
+      order by n.acesso = 'proprio', n.proxima_busca limit 6`)).rows;
 
     if (!candidatas.length) return 0;
     const conexoes = new Map();
