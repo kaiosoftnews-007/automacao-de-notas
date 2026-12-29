@@ -1,0 +1,131 @@
+// Conversa com o Portal Nacional (ADN) e leitura do XML da NFS-e.
+import { Buffer } from 'node:buffer';
+import { gunzipSync } from 'node:zlib';
+import { SaxesParser } from 'npm:saxes@6.0.0';
+
+const MAX_XML = 2_000_000;
+const CNPJ = /^[0-9A-Z]{12}\d{2}$/;
+const CHAVE = /^\d{50}$/;
+const CERTIFICADO_ADN = {
+  E2210: 'O ADN informou que o certificado A1 é inválido.',
+  E2211: 'O ADN informou que o certificado A1 foi revogado.',
+  E2212: 'O ADN rejeitou a cadeia de certificação do A1.',
+  E2213: 'O ADN informou que o certificado A1 está vencido.',
+};
+
+export const cnpjAdn = (value) => String(value ?? '').toUpperCase().replace(/[.\s/-]/g, '');
+export const temCnpjAdn = (value) => CNPJ.test(cnpjAdn(value));
+
+export class ErroAdn extends Error {
+  constructor(message, code = 'erro', espera = 15) {
+    super(message);
+    this.code = code;
+    this.espera = espera;
+  }
+}
+
+const normalizar = (valor) => String(valor ?? '').replace(/[^a-z]/gi, '').toUpperCase();
+
+export async function consultarAdn({ cnpj, nsu }, requisitar) {
+  const url = new URL(`https://adn.nfse.gov.br/contribuintes/DFe/${nsu}`);
+  url.search = new URLSearchParams({ cnpjConsulta: cnpj, lote: 'true' }).toString();
+  const resposta = await requisitar(url);
+  const { status, dados, retryAfter } = resposta;
+  const erros = (Array.isArray(dados?.Erros) ? dados.Erros : []).map((e) => e.Codigo);
+  if (erros.includes('E2245')) throw new ErroAdn('O ADN não encontrou procuração válida para este CNPJ.', 'procuracao', 60);
+  const certificado = erros.find((c) => Object.hasOwn(CERTIFICADO_ADN, c));
+  if (certificado) throw new ErroAdn(`${CERTIFICADO_ADN[certificado]} (${certificado})`, 'certificado', 60);
+  if (erros.includes('E2214')) throw new ErroAdn('O ADN não conseguiu consultar a lista de revogação de certificados (E2214).');
+  if (status === 429) {
+    const segundos = /^\d+$/.test(String(retryAfter)) ? Number(retryAfter) : (Date.parse(retryAfter) - Date.now()) / 1000;
+    throw new ErroAdn('Limite de consultas do ADN atingido. O sistema tentará novamente.', 'limite', Math.max(60, Math.ceil((segundos || 0) / 60)));
+  }
+  if (status >= 500 && status < 600) throw new ErroAdn(`O serviço do ADN retornou uma falha temporária (HTTP ${status}).`);
+  const estado = normalizar(dados?.StatusProcessamento);
+  if ([200, 404].includes(status) && (erros.includes('E2220') || estado === 'NENHUMDOCUMENTOLOCALIZADO')) return [];
+  if (status !== 200 || erros.length || !Array.isArray(dados?.LoteDFe) || !dados.LoteDFe.length) {
+    throw new ErroAdn('O ADN não retornou um lote válido. Nenhum documento foi marcado como sincronizado.');
+  }
+  return dados.LoteDFe;
+}
+
+export function dadosNotaAdn(xml, cnpj) {
+  const leitor = new SaxesParser({ xmlns: true });
+  const caminho = [];
+  const campos = new Map();
+  leitor.on('doctype', () => { throw new Error('DTD não permitido'); });
+  leitor.on('opentag', (tag) => caminho.push(tag.local));
+  leitor.on('closetag', () => caminho.pop());
+  const registrar = (texto) => {
+    const campo = caminho.join('/');
+    campos.set(campo, (campos.get(campo) ?? '') + texto);
+  };
+  leitor.on('text', registrar);
+  leitor.on('cdata', registrar);
+  leitor.write(xml.toString('utf8')).close();
+
+  const nota = 'NFSe/infNFSe';
+  const dps = `${nota}/DPS/infDPS`;
+  // Sem dCompet, usa o mês da emissão (ou do processamento) para a nota não travar a busca.
+  const competencia = [campos.get(`${dps}/dCompet`), campos.get(`${dps}/dhEmi`), campos.get(`${nota}/dhProc`)]
+    .map((v) => v?.trim().slice(0, 7)).find((v) => /^20\d\d-(0[1-9]|1[0-2])$/.test(v ?? ''));
+  if (!/^20\d\d-(0[1-9]|1[0-2])$/.test(competencia ?? '')) throw new Error('Competência ausente no XML');
+  const prestador = cnpjAdn(campos.get(`${dps}/prest/CNPJ`) ?? campos.get(`${nota}/emit/CNPJ`));
+  const tomador = cnpjAdn(campos.get(`${dps}/toma/CNPJ`));
+  return { competencia, prestada: prestador === cnpj, tomada: tomador === cnpj,
+    numero: campos.get(`${nota}/nNFSe`)?.trim() || null,
+    emissao: campos.get(`${dps}/dhEmi`)?.trim() || campos.get(`${nota}/dhProc`)?.trim() || null,
+    retencoes: retencoesNota(campos, nota, dps) };
+}
+
+/** "1234.56" (formato do XML) -> centavos inteiros; vazio ou inválido -> 0. */
+const centavosXml = (valor) => {
+  const m = /^(\d{1,15})(?:\.(\d{1,2}))?$/.exec(String(valor ?? '').trim());
+  return m ? Number(m[1]) * 100 + Number((m[2] ?? '').padEnd(2, '0')) : 0;
+};
+
+/**
+ * Tributos retidos da NFS-e Nacional, em centavos.
+ * ISS: só quando tpRetISSQN = 2 (retido pelo tomador) ou 3 (pelo intermediário), com o vISSQN da nota.
+ * Federais (DPS/valores/trib/tribFed): vRetCP (INSS), vRetIRRF e vRetCSLL (pela NT 007, a soma de PIS, COFINS e CSLL retidos).
+ * Total: vTotalRet calculado pelo sistema nacional (soma dos retidos); sem ele, a soma dos campos acima.
+ */
+function retencoesNota(campos, nota, dps) {
+  const trib = `${dps}/valores/trib`;
+  const tpRet = campos.get(`${trib}/tribMun/tpRetISSQN`)?.trim();
+  const iss = tpRet === '2' || tpRet === '3' ? centavosXml(campos.get(`${nota}/valores/vISSQN`)) : 0;
+  const inss = centavosXml(campos.get(`${trib}/tribFed/vRetCP`));
+  const irrf = centavosXml(campos.get(`${trib}/tribFed/vRetIRRF`));
+  const csll = centavosXml(campos.get(`${trib}/tribFed/vRetCSLL`));
+  const total = centavosXml(campos.get(`${nota}/valores/vTotalRet`)) || iss + inss + irrf + csll;
+  return { iss, inss, irrf, csll, total };
+}
+
+export function lerDocumentoAdn(item, cnpj) {
+  const nsu = String(item.NSU ?? '');
+  const chave = String(item.ChaveAcesso ?? '');
+  if (!/^\d{1,18}$/.test(nsu) || typeof item.NSU === 'number' && !Number.isSafeInteger(item.NSU) || !CHAVE.test(chave)) {
+    throw new Error('Identificação inválida no lote do ADN');
+  }
+  const comprimido = Buffer.from(item.ArquivoXml ?? '', 'base64');
+  const xml = gunzipSync(comprimido, { maxOutputLength: MAX_XML });
+  const evento = normalizar(item.TipoDocumento) === 'EVENTO';
+  return { nsu, chave, xml, evento, ...(!evento && dadosNotaAdn(xml, cnpj)) };
+}
+
+/** Como lerDocumentoAdn, mas uma nota ilegível volta marcada (erroLeitura) em vez de derrubar o lote inteiro. */
+export function lerDocumentoAdnTolerante(item, cnpj) {
+  try {
+    return lerDocumentoAdn(item, cnpj);
+  } catch (erro) {
+    const nsu = String(item?.NSU ?? '');
+    const chave = String(item?.ChaveAcesso ?? '');
+    // Sem NSU e chave válidos não dá para avançar com segurança: o lote é retomado.
+    if (!/^\d{1,18}$/.test(nsu) || typeof item.NSU === 'number' && !Number.isSafeInteger(item.NSU) || !CHAVE.test(chave)) throw erro;
+    const comprimido = Buffer.from(item.ArquivoXml ?? '', 'base64');
+    let xml;
+    try { xml = gunzipSync(comprimido, { maxOutputLength: MAX_XML }); } catch { xml = comprimido; }
+    return { nsu, chave, xml, evento: normalizar(item.TipoDocumento) === 'EVENTO', competencia: null, tomada: false, prestada: false,
+      erroLeitura: String(erro?.message || 'XML ilegível').slice(0, 200) };
+  }
+}

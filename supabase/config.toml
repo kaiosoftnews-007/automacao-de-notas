@@ -1,5 +1,9 @@
 # Só declara as funções que a integração GitHub publica no Supabase.
 project_id = "ankmyrxwxaevxmorfedd"
 
+# Confere o login por conta própria (atendimento.mjs), por isso verify_jwt = false.
+[functions.nacional]
+verify_jwt = false
+
 [functions.teste-certificado]
 verify_jwt = false
