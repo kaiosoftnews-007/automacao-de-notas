@@ -1225,13 +1225,15 @@ async function telaAlertas(f = { aba: 'abertos', tipo: '', esc: '' }) {
   if (f.esc) qr = qr.eq('escritorio_id', f.esc);
   const hoje = new Date(); hoje.setHours(0, 0, 0, 0);
   const [lista, abertos, resolvHoje, escs] = await Promise.all([
-    q(qr), todos(() => sb.from('alertas').select('tipo').is('resolvido_em', null).order('id')),
+    q(qr), todos(() => sb.from('alertas').select('tipo,escritorio_id').is('resolvido_em', null).order('id')),
     sb.from('alertas').select('id', { count: 'exact', head: true }).gte('resolvido_em', hoje.toISOString()),
     q(sb.from('escritorios').select('id,nome').order('nome')),
   ]);
   const cnt = t => abertos.filter(a => a.tipo === t).length;
   const TAG = { erro: ['er', 'ERRO'], mudanca: ['mu', 'MUDANÇA'], aviso: ['pe', 'AVISO'] };
   const ACAO = ACAO_ALERTA;
+  // "Marcar todos": vale para todos os abertos do filtro, inclusive os que passam dos 200 mostrados na lista.
+  const doFiltro = f.aba === 'abertos' && lista.length ? abertos.filter(a => (!f.tipo || a.tipo === f.tipo) && (!f.esc || a.escritorio_id === f.esc)) : [];
   st.reexibir = () => telaAlertas(f);
   await layout(vez, 'alertas', `
     <div class="top"><div><div class="sub">Erros e mudanças de qualquer empresa${eAdmin() ? ', de todos os escritórios' : ''}</div><h1>Alertas</h1></div></div>
@@ -1246,6 +1248,7 @@ async function telaAlertas(f = { aba: 'abertos', tipo: '', esc: '' }) {
       <div class="filters" style="padding-bottom:8px">
         <label class="f">Tipo<select id="ftipo"><option value="">Todos</option><option value="erro" ${f.tipo === 'erro' ? 'selected' : ''}>Erro</option><option value="mudanca" ${f.tipo === 'mudanca' ? 'selected' : ''}>Mudança</option><option value="aviso" ${f.tipo === 'aviso' ? 'selected' : ''}>Aviso</option></select></label>
         ${eAdmin() ? `<label class="f">Escritório<select id="fesc"><option value="">Todos</option>${escs.map(e => `<option value="${e.id}" ${e.id === f.esc ? 'selected' : ''}>${h(e.nome)}</option>`).join('')}</select></label>` : ''}
+        ${doFiltro.length ? '<button type="button" class="btn" id="resolver-todos">Marcar todos como resolvidos</button>' : ''}
       </div>
     </div>
     <section class="card">${lista.length ? lista.map(a => `
@@ -1261,6 +1264,19 @@ async function telaAlertas(f = { aba: 'abertos', tipo: '', esc: '' }) {
   $$('[data-tipo]').forEach(c => c.onclick = () => rec({ aba: 'abertos', tipo: f.tipo === c.dataset.tipo && f.aba === 'abertos' ? '' : c.dataset.tipo }));
   $('[data-ver-resolvidos]').onclick = () => rec({ aba: f.aba === 'resolvidos' ? 'abertos' : 'resolvidos', tipo: '' });
   $('#ftipo').onchange = () => rec(); if ($('#fesc')) $('#fesc').onchange = () => rec();
+  if ($('#resolver-todos')) $('#resolver-todos').onclick = async () => {
+    const n = doFiltro.length, qtd = (t, um, varios) => { const x = doFiltro.filter(a => a.tipo === t).length; return x ? `${x} ${x === 1 ? um : varios}` : ''; };
+    const partes = [qtd('erro', 'erro', 'erros'), qtd('mudanca', 'mudança', 'mudanças'), qtd('aviso', 'aviso', 'avisos')].filter(Boolean).join(', ');
+    const onde = f.esc ? escs.find(e => e.id === f.esc)?.nome : eAdmin() ? 'todos os escritórios' : '';
+    if (!await confirmar(`Marcar ${n} ${n === 1 ? 'alerta' : 'alertas'} como ${n === 1 ? 'resolvido' : 'resolvidos'}?`,
+      `${partes}${onde ? ' · ' + onde : ''}. Eles saem dos abertos e continuam na aba Resolvidos.${doFiltro.some(a => a.tipo === 'erro') ? ' Os downloads com erro não são refeitos.' : ''}`, 'Marcar como resolvidos', 'p')) return;
+    // Só até o alerta mais novo da tela: o que chegou depois continua aberto.
+    let up = sb.from('alertas').update({ resolvido_em: new Date().toISOString(), resolvido_por: st.session.user.id }).is('resolvido_em', null).lte('criado_em', lista[0].criado_em);
+    if (f.tipo) up = up.eq('tipo', f.tipo);
+    if (f.esc) up = up.eq('escritorio_id', f.esc);
+    await q(up);
+    toast(`${n} ${n === 1 ? 'alerta resolvido' : 'alertas resolvidos'}.`); carregarMenu(true); rec();
+  };
   ligarAlertas(() => rec());
 }
 
