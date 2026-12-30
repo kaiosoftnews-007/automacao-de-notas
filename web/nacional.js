@@ -1,20 +1,23 @@
 // Portal Nacional (NFS-e): notas de serviço tomadas e prestadas. A busca roda na função do Supabase (supabase/functions/nacional).
-import { NACIONAL_URL } from './config.js?v=202612300010';
-import { cnpjValido } from './cnpj.js?v=202612300010';
-import * as pc from './pasta-pc.js?v=202612300010';
-import { resumir, relatorioHtml, gerarPdf, zipar } from './relatorio-nfse.js?v=202612300010';
+import { NACIONAL_URL } from './config.js?v=202612300015';
+import { cnpjValido } from './cnpj.js?v=202612300015';
+import * as pc from './pasta-pc.js?v=202612300015';
+import { resumir, relatorioHtml, gerarPdf, zipar } from './relatorio-nfse.js?v=202612300015';
 
 const SIT = {   // situação: [cor do selo, texto, cor da bolinha]
   importadas: ['ok', 'Com notas', 'g'], sem_movimento: ['sm', 'Sem movimento', 'z'], nao_consultada: ['na', 'Não consultada', 'z'],
-  andamento: ['mu', 'Buscando', 'y'], erro: ['er', 'Erro', 'r'], cnpj: ['er', 'CNPJ inválido', 'r'], sem_procuracao: ['pe', 'Sem procuração', 'y'], certificado: ['pe', 'Certificado', 'y'], desativada: ['na', 'Desativada', 'z'],
+  andamento: ['mu', 'Buscando', 'y'], erro: ['er', 'Erro', 'r'], cnpj: ['er', 'CNPJ inválido', 'r'], sem_procuracao: ['pe', 'Sem procuração', 'y'], certificado: ['pe', 'Certificado', 'y'], desativada: ['na', 'Desativada', 'z'], cpf: ['', '—', 'z'],
 };
 const FREQ = { mensal: 'Todo mês', semanal: 'Toda semana', diaria: 'Todo dia' };
 const DIAS_ISO = ['Segunda', 'Terça', 'Quarta', 'Quinta', 'Sexta', 'Sábado', 'Domingo'];
 
 // Tem certificado para usar? O da empresa ou o do escritório, conforme o acesso.
 const temCert = (e, temA1) => e.acesso === 'proprio' ? e.tem_a1 : temA1;
+// Cadastro com CPF (11 dígitos, produtor rural): não entra no Portal Nacional, fica só com "—".
+const ehCpf = e => /^\d{11}$/.test(String(e.cnpj || '').replace(/[.\s/-]/g, ''));
 const cnpjOk = e => e.apta && cnpjValido(e.cnpj);
 function situacao(e, temA1) {
+  if (ehCpf(e)) return 'cpf';
   if (!cnpjOk(e)) return 'cnpj';
   if (!e.ativa) return 'desativada';
   if (!temCert(e, temA1)) return 'certificado';
@@ -26,6 +29,7 @@ function situacao(e, temA1) {
   return e.concluida_em ? 'sem_movimento' : 'nao_consultada';
 }
 function detalhe(e, temA1) {
+  if (ehCpf(e)) return '';
   if (!e.cnpj) return 'Empresa sem CNPJ. Preencha no cadastro.';
   if (!cnpjOk(e)) return 'O dígito verificador não confere. Corrija o CNPJ no cadastro da empresa.';
   if (!e.ativa) return '';
@@ -467,17 +471,17 @@ export function criarTelaNacional(f) {
       <div class="chips"><label class="busca" style="flex:0 1 300px;height:38px"><input id="nq" placeholder="Buscar empresa, código ou CNPJ" aria-label="Buscar empresa" value="${h(u.busca)}"></label>
         <button type="button" class="chip ${u.chip === 'todas' ? 'on' : ''}" data-k="todas">Todas <em>${E.length}</em></button>
         ${ret ? `<button type="button" class="chip ${u.chip === 'retencao' ? 'on' : ''}" data-k="retencao">Com retenção <em>${E.filter(e => e.ret_total > 0).length}</em></button>` : ''}
-        ${Object.entries(SIT).filter(([k]) => conta(k)).map(([k, s]) => `<button type="button" class="chip ${u.chip === k ? 'on' : ''}" data-k="${k}"><i class="${s[2]}"></i>${s[1]} <em>${conta(k)}</em></button>`).join('')}</div>
+        ${Object.entries(SIT).filter(([k]) => k !== 'cpf' && conta(k)).map(([k, s]) => `<button type="button" class="chip ${u.chip === k ? 'on' : ''}" data-k="${k}"><i class="${s[2]}"></i>${s[1]} <em>${conta(k)}</em></button>`).join('')}</div>
       <div class="card selbar" id="nsel" hidden><span id="nselq"></span><button type="button" class="btn s p" id="nselb">Buscar selecionadas</button><button type="button" class="btn s" id="nsell">Limpar</button></div>
       <section class="card tbl-wrap">${E.length ? `<table class="tbl tnac"><thead><tr><th class="chk-col" data-nosort><input type="checkbox" id="nt" aria-label="Selecionar todas"></th><th>Código</th><th>Empresa</th><th>Acesso</th><th>Situação</th><th class="c">Tomadas</th><th class="c">Prestadas</th><th class="c">Canceladas</th><th class="dir">Retidos</th><th data-nosort></th></tr></thead><tbody>
         ${E.map(e => { const s = sit(e), d = detalhe(e, p.tem_a1);
           return `<tr data-linha="${e.id}" class="${s === 'erro' || s === 'cnpj' ? 'lin-er' : ''}"><td class="chk-col"><input type="checkbox" data-sel="${e.id}" aria-label="Selecionar ${h(e.nome)}" ${podeBuscar(e) ? '' : 'disabled'} ${u.sel.has(e.id) ? 'checked' : ''}></td><td>${h(e.codigo || '—')}</td>
-          <td class="nome" data-ord="${h(e.nome)}"><b>${h(e.nome)}</b><div class="info sub">${h(e.cnpj || 'Sem CNPJ')}</div></td>
-          <td data-ord="${e.ativa ? e.acesso : ''}">${!e.ativa ? '—' : `<button type="button" class="acesso" data-acesso="${e.id}" title="Clique para mudar o acesso">${e.acesso === 'proprio' ? `<span class="pill ${e.tem_a1 ? 'mu' : 'pe'}">Certificado próprio</span><div class="info ${e.tem_a1 && vencendo(e.a1_validade) ? 'er-t' : 'sub'}">${e.tem_a1 ? vence(e.a1_validade) : 'falta cadastrar'}</div>` : '<span class="pill cont">Procuração</span><div class="info sub">pelo A1 do escritório</div>'}</button>`}</td>
-          <td data-ord="${SIT[s][1]}"><span class="pill ${SIT[s][0]}">${SIT[s][1]}</span>${d ? `<div class="info sub" title="${h(d)}">${h(d)}</div>` : e.concluida_em ? `<div class="info sub">${quando(e.concluida_em)}</div>` : ''}</td>
+          <td class="nome" data-ord="${h(e.nome)}"><b>${h(e.nome)}</b><div class="info sub">${ehCpf(e) ? 'CPF ' : ''}${h(e.cnpj || 'Sem CNPJ')}</div></td>
+          <td data-ord="${e.ativa ? e.acesso : ''}">${!e.ativa || s === 'cpf' ? '—' : `<button type="button" class="acesso" data-acesso="${e.id}" title="Clique para mudar o acesso">${e.acesso === 'proprio' ? `<span class="pill ${e.tem_a1 ? 'mu' : 'pe'}">Certificado próprio</span><div class="info ${e.tem_a1 && vencendo(e.a1_validade) ? 'er-t' : 'sub'}">${e.tem_a1 ? vence(e.a1_validade) : 'falta cadastrar'}</div>` : '<span class="pill cont">Procuração</span><div class="info sub">pelo A1 do escritório</div>'}</button>`}</td>
+          <td data-ord="${SIT[s][1]}">${s === 'cpf' ? '<span title="Cadastro com CPF: não importa do Portal Nacional">—</span>' : `<span class="pill ${SIT[s][0]}">${SIT[s][1]}</span>`}${d ? `<div class="info sub" title="${h(d)}">${h(d)}</div>` : e.concluida_em ? `<div class="info sub">${quando(e.concluida_em)}</div>` : ''}</td>
           <td class="c" data-ord="${e.tomadas}">${cel(e, 'tomadas')}</td><td class="c" data-ord="${e.prestadas}">${cel(e, 'prestadas')}</td>
           <td class="c" data-ord="${cancDe(e)}">${celCanc(e)}</td><td class="dir" data-ord="${e.ret_total}">${celRet(e)}</td>
-          <td><div class="acts">${s === 'cnpj' ? `<a class="btn s p" style="display:inline-flex;align-items:center;text-decoration:none" href="#/empresa/${e.id}">Corrigir cadastro</a>` : !e.ativa ? `<button type="button" class="btn s" data-liga="${e.id}" ${e.apta ? '' : 'disabled'}>Habilitar</button>`
+          <td><div class="acts">${s === 'cpf' ? '' : s === 'cnpj' ? `<a class="btn s p" style="display:inline-flex;align-items:center;text-decoration:none" href="#/empresa/${e.id}">Corrigir cadastro</a>` : !e.ativa ? `<button type="button" class="btn s" data-liga="${e.id}" ${e.apta ? '' : 'disabled'}>Habilitar</button>`
             : e.acesso === 'proprio' && !e.tem_a1 ? `<button type="button" class="btn s p" data-acesso="${e.id}">Cadastrar A1</button>`
             : e.status === 'procuracao' && !e.pendente ? `<button type="button" class="btn s" data-buscar="${e.id}">Buscar</button><button type="button" class="btn s p" data-acesso="${e.id}" data-comecar="proprio">Usar A1 da empresa</button>`
             : `<button type="button" class="btn s" data-buscar="${e.id}" ${podeBuscar(e) ? '' : 'disabled'}>Buscar</button><button type="button" class="btn s" data-zip="${e.id}" ${temNotas(e) ? '' : 'disabled'} title="Baixar os XMLs desta empresa">XMLs</button>`}</div></td></tr>`; }).join('')}
