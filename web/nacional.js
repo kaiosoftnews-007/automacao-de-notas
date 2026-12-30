@@ -1,7 +1,8 @@
 // Portal Nacional (NFS-e): notas de serviço tomadas e prestadas. A busca roda na função do Supabase (supabase/functions/nacional).
-import { NACIONAL_URL } from './config.js?v=202612292355';
-import { cnpjValido } from './cnpj.js?v=202612292355';
-import { resumir, relatorioHtml, gerarPdf, zipar } from './relatorio-nfse.js?v=202612292355';
+import { NACIONAL_URL } from './config.js?v=202612300010';
+import { cnpjValido } from './cnpj.js?v=202612300010';
+import * as pc from './pasta-pc.js?v=202612300010';
+import { resumir, relatorioHtml, gerarPdf, zipar } from './relatorio-nfse.js?v=202612300010';
 
 const SIT = {   // situação: [cor do selo, texto, cor da bolinha]
   importadas: ['ok', 'Com notas', 'g'], sem_movimento: ['sm', 'Sem movimento', 'z'], nao_consultada: ['na', 'Não consultada', 'z'],
@@ -49,7 +50,7 @@ export function criarTelaNacional(f) {
   const novoRel = () => ({ sel: null, modelo: 'completo', uf: '', tipo: '', soRetencao: false, porEmpresa: false, busca: '', abertas: new Set() });
   let rel = novoRel();   // escolhas da aba Relatório
 
-  const LEITURA = ['painel', 'documentos', 'relatorio', 'drive', 'arquivos', 'xml'];
+  const LEITURA = ['painel', 'documentos', 'relatorio', 'drive', 'arquivos', 'arquivopc', 'xml'];
   async function chamar(acao, dados = {}, arquivo = false) {
     const { data } = await sb.auth.getSession();
     let r;
@@ -309,6 +310,54 @@ export function criarTelaNacional(f) {
     };
     if (d.pendentes && !d.reconectar) setTimeout(acompanhar, 4000);
   }
+  // ---- Salvar neste computador (para quem não usa o Drive) ----
+  let salvandoPc = null;   // { esc, comp, r, fim, faltam, erro }: continua valendo se a pessoa trocar de tela
+  const naoFechar = ev => { ev.preventDefault(); ev.returnValue = ''; };
+  function andamentoPc() {
+    const s = salvandoPc; if (!s || s.esc !== u.esc) return '';
+    const r = s.r, lista = l => l.slice(0, 8).join('') + (l.length > 8 ? `<div class="sub">e mais ${l.length - 8}</div>` : '');
+    if (s.erro) return `<div class="msg err">${h(s.erro)}</div>`;
+    if (!r) return '<div class="proxima">Preparando…</div>';
+    const pct = r.total ? Math.round(r.feitas / r.total * 100) : 100;
+    return `${s.fim ? `<div class="msg ${r.erros.length ? 'err' : 'ok'}">${r.total ? `${compNome(s.comp + '-01')}: ${plural(r.salvos, 'arquivo salvo', 'arquivos salvos')} de ${plural(r.total, 'empresa', 'empresas')}${r.iguais ? `, ${plural(r.iguais, 'já estava lá', 'já estavam lá')}` : ''}${r.erros.length ? `, ${plural(r.erros.length, 'empresa com erro', 'empresas com erro')}` : ''}.` : `Nenhuma nota de ${compNome(s.comp + '-01')} para salvar.`}</div>`
+      : `<div><div style="display:flex;justify-content:space-between;gap:10px"><b>Salvando ${compNome(s.comp + '-01')}</b><span class="sub">${r.feitas} de ${r.total} empresas</span></div>
+        <div style="height:8px;border-radius:9px;background:var(--grp);margin:8px 0"><div style="width:${pct}%;height:8px;border-radius:9px;background:var(--ok)"></div></div><div class="sub">Deixe o painel aberto até terminar.</div></div>`}
+      ${r.erros.length ? `<div>${lista(r.erros.map(x => `<div style="font-size:13px"><b>${h(x.nome)}</b>: ${h(x.motivo)}</div>`))}</div>` : ''}
+      ${s.fim && s.faltam.length ? `<div><div class="sub">Ainda sem busca concluída neste mês (${s.faltam.length}):</div>${lista(s.faltam.map(x => `<div style="font-size:13px">${h(x)}</div>`))}</div>` : ''}`;
+  }
+  const pintarPc = () => { if ($('#pcand')) $('#pcand').innerHTML = andamentoPc(); if ($('#pcsalvar')) $('#pcsalvar').disabled = !!salvandoPc && !salvandoPc.fim; if ($('#pcpasta')) $('#pcpasta').disabled = !!salvandoPc && !salvandoPc.fim; };
+  async function cartaoPc(exemplo) {
+    const cx = $('#cpc'); if (!cx) return;
+    const esc = u.esc, pasta = pc.suportado() ? await pc.lembrada(esc) : null;
+    if (!cx.isConnected) return;
+    const topo = (cor, t) => `<div style="display:flex;align-items:center;gap:10px"><h2 style="margin-right:auto">Salvar neste computador</h2><span class="pill ${cor}">${t}</span></div>`;
+    if (!pc.suportado()) { cx.innerHTML = `${topo('na', 'Indisponível')}<div class="sub">Abra o painel no Chrome ou no Edge do computador que vai receber as notas.</div>`; return; }
+    const m = pc.mesPasta(comp());
+    cx.innerHTML = `${topo(pasta ? 'ok' : 'pe', pasta ? 'Pasta escolhida' : 'Escolha a pasta')}
+      <div class="sub">Para quem não usa o Google Drive. Copia as notas que já estão na automação para as pastas do computador em que o painel está aberto.</div>
+      <div><div class="sub" style="margin-bottom:6px">Pasta mãe deste escritório</div><div style="display:flex;align-items:center;gap:10px"><b style="margin-right:auto;overflow-wrap:anywhere">${pasta ? h(pasta.name) : 'Nenhuma'}</b><button type="button" class="btn s ${pasta ? '' : 'p'}" id="pcpasta">${pasta ? 'Trocar pasta' : 'Escolher pasta'}</button></div></div>
+      <div class="proxima"><b>Vai ficar assim:</b><br>${h([pasta ? pasta.name : '(pasta mãe)', exemplo ? pc.nomePasta(exemplo) : '(empresa)', 'NOTAS', m].join('\\'))}<br><b>Tomadas_${m}.zip · Prestadas_${m}.zip · Cancelamentos_${m}.zip</b></div>
+      <div class="sub">Usa as pastas que já existem e cria só as que faltarem. Não substitui nada: arquivo com o mesmo nome e conteúdo diferente é salvo como "(2)".</div>
+      ${pasta ? `<div><button type="button" class="btn p" id="pcsalvar">Baixar ${compNome(st.comp)} neste computador</button></div>` : ''}<div id="pcand" style="display:flex;flex-direction:column;gap:10px"></div>`;
+    pintarPc();
+    $('#pcpasta').onclick = async () => { try { if (await pc.escolher(esc)) cartaoPc(exemplo); } catch (e) { toast(e.message); } };
+    if (pasta) $('#pcsalvar').onclick = () => salvarNoPc(esc, pasta);
+  }
+  async function salvarNoPc(esc, pasta) {
+    if (salvandoPc && !salvandoPc.fim) return;
+    const s = salvandoPc = { esc, comp: comp(), r: null, fim: false, faltam: [], erro: '' };
+    pintarPc(); addEventListener('beforeunload', naoFechar);
+    try {
+      if (!await pc.permitir(pasta)) throw new Error('O navegador não recebeu a permissão para gravar na pasta. Clique de novo e escolha "Permitir".');
+      const { empresas } = await chamar('painel', { escritorio: esc, competencia: s.comp });
+      const ativas = empresas.filter(e => e.ativa);
+      s.faltam = ativas.filter(e => !e.concluida_em).map(e => e.nome);
+      s.r = await pc.salvarTudo(pasta, ativas.filter(e => e.tomadas + e.prestadas > 0), s.comp,
+        async (e, tipo) => new Uint8Array(await (await chamar('arquivopc', { escritorio: esc, competencia: s.comp, empresa: e.id, tipo }, true)).arrayBuffer()),
+        r => { s.r = r; pintarPc(); });
+    } catch (e) { s.erro = pc.motivo(e); }
+    s.fim = true; removeEventListener('beforeunload', naoFechar); pintarPc();
+  }
   const doCadastro = e => /^[A-Za-z]:[\\/]+(Meu Drive|My Drive)([\\/]|$)/i.test(e?.pasta || '') ? e.pasta : '';
 
   const painelDe = (escritorio, competencia) => () => chamar('painel', { escritorio, competencia });
@@ -362,7 +411,7 @@ export function criarTelaNacional(f) {
               <label class="f">A partir de<input type="date" name="inicia" value="${h(p.inicia_em || '')}"></label></div>
             <div class="sub">Cada busca traz tudo o que é novo no portal. Depois é só escolher a competência na aba Notas.</div>
             <div><button class="btn p" ${algum ? '' : 'disabled title="Cadastre o certificado primeiro"'}>Salvar rotina</button></div></form>
-          ${cartaoDrive(drv)}</div>
+          ${drv?.conectado ? '' : '<section class="card pad" id="cpc" style="display:flex;flex-direction:column;gap:14px"></section>'}${cartaoDrive(drv)}</div>
         </div>
         <section class="card tbl-wrap"><div class="pad" style="padding-bottom:8px"><h2>Empresas com certificado próprio</h2></div>${proprias.length ? `<table class="tbl"><thead><tr><th>Cód.</th><th>Empresa</th><th>CNPJ</th><th>Certificado</th><th data-nosort></th></tr></thead><tbody>
           ${proprias.map(e => `<tr><td>${h(e.codigo || '—')}</td><td><b>${h(e.nome)}</b></td><td>${h(e.cnpj)}</td><td data-ord="${e.a1_validade ? new Date(e.a1_validade).getTime() : 0}">${e.tem_a1 ? `<span class="${vencendo(e.a1_validade) ? 'er-t' : ''}">${vence(e.a1_validade)}</span>` : '<span class="pill pe">Falta cadastrar</span>'}</td><td><div class="acts"><button type="button" class="btn s ${e.tem_a1 ? '' : 'p'}" data-acesso="${e.id}">${e.tem_a1 ? 'Trocar' : 'Cadastrar A1'}</button></div></td></tr>`).join('')}</tbody></table>`
@@ -370,6 +419,7 @@ export function criarTelaNacional(f) {
       ligarTopo();
       $$('[data-acesso]').forEach(x => x.onclick = () => editarAcesso(E.find(e => e.id === x.dataset.acesso)));
       ligarDrive(drv, E.find(e => e.ativa) || E[0], vez);
+      cartaoPc(E.find(e => e.ativa) || E[0]);
       const fr = $('#frot');
       const dias = v => {
         const k = fr.frequencia.value; $('#bdia').hidden = k === 'diaria'; $('#ldia').textContent = k === 'semanal' ? 'Dia da semana' : 'Dia do mês';

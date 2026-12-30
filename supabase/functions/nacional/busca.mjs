@@ -441,5 +441,21 @@ export function criarNfse({ q, tx, exigir, cifrar, decifrar, moduloLiberado, mon
     return zipResposta(montarZip(itens), cancelamentos ? `nfse-cancelamentos-${comp}.zip` : `nfse-${comp}.zip`);
   }
 
-  return { painel, configurar, empresa, acesso, enfileirar, executar, arquivos, documentos, xml, relatorio };
+  /** Um ZIP de uma empresa (tomadas, prestadas ou cancelamentos), para o painel gravar na pasta do computador. */
+  async function arquivopc(office, d) {
+    const comp = competencia(d);
+    exigir(UUID.test(d.empresa ?? '') && ['tomadas', 'prestadas', 'cancelamentos'].includes(d.tipo), 'Empresa ou tipo de nota inválido.');
+    const cancel = d.tipo === 'cancelamentos';
+    const { rows } = await q(`with notas as materialized (
+        select x.chave, ${cancel ? 'cancelamento.xml' : 'x.xml'} ${documentosDoEscritorio.replace('where', cancel ? `join lateral (
+          select ev.xml from nacional.documentos ev where ${cancelamentoDaNota} order by ev.nsu desc limit 1) cancelamento on true where` : 'where')}
+          and ${cancel ? '(x.tomada or x.prestada)' : d.tipo === 'tomadas' ? 'x.tomada' : 'x.prestada'}
+      ), limites as (select count(*)::int as entradas, coalesce(sum(octet_length(xml)), 0) as bytes from notas)
+      select limites.*, notas.* from limites left join notas on limites.entradas < 60000 and limites.bytes <= 40000000 order by notas.chave`, [office, comp, d.empresa]);
+    exigir(rows[0].entradas, 'Nenhuma nota desta empresa nessa competência.', 404);
+    exigir(rows[0].entradas < 60_000 && Number(rows[0].bytes) <= 40_000_000, 'Notas demais neste mês para um ZIP só.', 413);
+    return zipResposta(montarZip(rows.map((x) => ({ caminho: `${x.chave}${cancel ? '-cancelamento' : ''}.xml`, dados: x.xml }))), `${d.tipo}-${comp}.zip`);
+  }
+
+  return { arquivopc, painel, configurar, empresa, acesso, enfileirar, executar, arquivos, documentos, xml, relatorio };
 }

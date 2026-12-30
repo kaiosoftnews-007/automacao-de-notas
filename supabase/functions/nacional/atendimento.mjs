@@ -20,7 +20,7 @@ export function criarAtendimento({ q, tx, chaves, origens, usuarioDoToken, emSeg
       drive: drive.situacao, drivecredencial: drive.salvarCredencial, driveconectar: drive.conectar, drivesalvar: drive.salvar, drivedesconectar: drive.desconectar, driveenviar: drive.enviarAgora };
   })
     .catch((e) => { nfseP = undefined; throw e; }));
-  const ACOES = { painel: 'painel', documentos: 'documentos', configurar: 'configurar', empresa: 'empresa', acesso: 'acesso', buscar: 'enfileirar', arquivos: 'arquivos', xml: 'xml', relatorio: 'relatorio',
+  const ACOES = { painel: 'painel', documentos: 'documentos', configurar: 'configurar', empresa: 'empresa', acesso: 'acesso', buscar: 'enfileirar', arquivos: 'arquivos', arquivopc: 'arquivopc', xml: 'xml', relatorio: 'relatorio',
     ...Object.fromEntries(['drive', 'drivecredencial', 'driveconectar', 'drivesalvar', 'drivedesconectar', 'driveenviar'].map((x) => [x, x])) };
 
   // Um lote de empresas por chamada (a função tem limite de processamento); sobrando trabalho, chama a si mesma.

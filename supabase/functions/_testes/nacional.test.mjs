@@ -101,6 +101,13 @@ test('certificado, fila, notas, cancelamento, ZIP e permissões', { skip: !DB &&
   assert.ok(zip.includes(`101 - ALFA LTDA/112026/${chave(1)}.xml`));
   assert.ok(Buffer.from(await (await api('arquivos', { competencia: '2026-11', lote: 'cancelamentos' })).arrayBuffer()).includes(`${chave(2)}-cancelamento.xml`));
   assert.match(await (await api('xml', { competencia: '2026-11', empresa: E1, chave: chave(1) })).text(), /<nNFSe>1</);
+  // Salvar neste computador: um ZIP por empresa e tipo, sem subpastas, sempre com os mesmos bytes
+  const pc = async (tipo, mais) => { const r = await api('arquivopc', { competencia: '2026-11', empresa: E1, tipo, ...mais }); return [r.status, Buffer.from(await r.arrayBuffer())]; };
+  const [, zt] = await pc('tomadas'), [, zp] = await pc('prestadas'), [, zc] = await pc('cancelamentos');
+  assert.deepEqual([zt.includes(`${chave(1)}.xml`), zt.includes(chave(2)), zp.includes(`${chave(2)}.xml`), zp.includes(chave(1)), zc.includes(`${chave(2)}-cancelamento.xml`), zt.includes('ALFA LTDA/')], [true, false, true, false, true, false]);
+  assert.ok(zt.equals((await pc('tomadas'))[1]));
+  assert.deepEqual([(await pc('outro'))[0], (await pc('tomadas', { competencia: '2026-10' }))[0]], [400, 404]);
+  assert.equal((await api('arquivopc', { competencia: '2026-11', empresa: E1, tipo: 'tomadas', escritorio: OUTRO }, 'comum')).status, 404);
   assert.equal((await api('xml', { competencia: '2026-11', empresa: E1, chave: chave(1), escritorio: OUTRO }, 'comum')).status, 404, 'não vê nota de outro escritório');
 
   // Relatório: guarda o resumo na busca e lê do XML as notas antigas
