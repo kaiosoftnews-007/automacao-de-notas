@@ -23,6 +23,7 @@ const DB = process.env.TEST_DATABASE_URL;
 const ESC = '00000000-0000-4000-8000-000000000001', OUTRO = '00000000-0000-4000-8000-000000000002';
 const E1 = '00000000-0000-4000-8000-0000000000e1', E2 = '00000000-0000-4000-8000-0000000000e2';
 const ADMIN = '00000000-0000-4000-8000-0000000000a1', COMUM = '00000000-0000-4000-8000-0000000000a2';
+const { cnpjValido } = await import('../../../web/cnpj.js');
 const CNPJ = '11111111000111', chave = (d) => String(d).repeat(50);
 const nota = (nsu, ch, prest, toma, extra = '') => ({ NSU: nsu, ChaveAcesso: ch, TipoDocumento: 'NFSE', ArquivoXml: gzipSync(`<NFSe xmlns="http://www.sped.fazenda.gov.br/nfse"><infNFSe><nNFSe>${nsu}</nNFSe><DPS><infDPS><dhEmi>2026-11-10T10:00:00-03:00</dhEmi><dCompet>2026-11-10</dCompet><prest><CNPJ>${prest}</CNPJ></prest><toma><CNPJ>${toma}</CNPJ></toma>${extra}</infDPS></DPS></infNFSe></NFSe>`).toString('base64') });
 const cancel = (nsu, ch) => ({ NSU: nsu, ChaveAcesso: ch, TipoDocumento: 'EVENTO', ArquivoXml: gzipSync(`<evento xmlns="http://www.sped.fazenda.gov.br/nfse"><infEvento Id="EVT${ch}101101001"/></evento>`).toString('base64') });
@@ -255,6 +256,8 @@ test('respostas do portal e leitura da nota', async () => {
   await assert.rejects(com(429, null, '7200'), { code: 'limite', espera: 120 });
   await assert.rejects(com(503, null), { code: 'erro' });
   await assert.rejects(com(200, { LoteDFe: [] }), { code: 'erro' });
+  await assert.rejects(com(400, { Erros: [{ Codigo: 'E2246' }] }), { code: 'cnpj', message: /CNPJ desta empresa é inválido/ });
+  await assert.rejects(com(400, { Erros: [{ Codigo: 'E999', Descricao: 'Falha não tratada. Id 123' }] }), { code: 'erro', message: 'O Portal Nacional recusou a consulta: Falha não tratada. Id 123 (E999)' });
   // Chave com letras (NT 009, desde 07/12/2026), documentos que não são nota e item sem chave não travam o lote
   const nova = '5208707226780706000107000000000002939226125AB9Z00001';
   assert.equal(lerDocumentoAdn(nota(1, nova.slice(0, 50), CNPJ, '9'), CNPJ).chave.length, 50);
@@ -264,6 +267,11 @@ test('respostas do portal e leitura da nota', async () => {
   assert.throws(() => lerDocumentoAdnTolerante(nota('x', chave(1), CNPJ, '9'), CNPJ), /Identificação inválida/);
   const d = lerDocumentoAdn(nota(1, chave(1), CNPJ, '99999999000199'), CNPJ);
   assert.deepEqual([d.competencia, d.prestada, d.tomada, d.numero], ['2026-11', true, false, '1']);
+});
+
+test('dígito verificador do CNPJ', () => {
+  for (const c of ['04.207.527/0001-42', '67.728.416/0001-00', '12.ABC.345/01DE-35']) assert.equal(cnpjValido(c), true, c);
+  for (const c of ['04.207.527/0001-24', '00000000000000', '123', '', null]) assert.equal(cnpjValido(c), false, String(c));
 });
 
 test('caminho do Drive e pasta da empresa seguem a regra da Sefaz', () => {

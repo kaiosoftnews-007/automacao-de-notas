@@ -32,8 +32,10 @@ export async function consultarAdn({ cnpj, nsu }, requisitar) {
   url.search = new URLSearchParams({ cnpjConsulta: cnpj, lote: 'true' }).toString();
   const resposta = await requisitar(url);
   const { status, dados, retryAfter } = resposta;
-  const erros = (Array.isArray(dados?.Erros) ? dados.Erros : []).map((e) => e.Codigo);
-  if (erros.includes('E2245')) throw new ErroAdn('O ADN não encontrou procuração válida para este CNPJ.', 'procuracao', 60);
+  const recusas = (Array.isArray(dados?.Erros) ? dados.Erros : []).filter(Boolean);
+  const erros = recusas.map((e) => e.Codigo);
+  if (erros.includes('E2245')) throw new ErroAdn('Esta empresa não tem procuração válida para o CNPJ do certificado do escritório (E2245).', 'procuracao', 60);
+  if (erros.includes('E2246')) throw new ErroAdn('O CNPJ desta empresa é inválido: o dígito verificador não confere. Corrija no cadastro (E2246).', 'cnpj', 60);
   const certificado = erros.find((c) => Object.hasOwn(CERTIFICADO_ADN, c));
   if (certificado) throw new ErroAdn(`${CERTIFICADO_ADN[certificado]} (${certificado})`, 'certificado', 60);
   if (erros.includes('E2214')) throw new ErroAdn('O ADN não conseguiu consultar a lista de revogação de certificados (E2214).');
@@ -45,7 +47,10 @@ export async function consultarAdn({ cnpj, nsu }, requisitar) {
   const estado = normalizar(dados?.StatusProcessamento);
   if ([200, 404].includes(status) && (erros.includes('E2220') || estado === 'NENHUMDOCUMENTOLOCALIZADO')) return [];
   if (status !== 200 || erros.length || !Array.isArray(dados?.LoteDFe) || !dados.LoteDFe.length) {
-    throw new ErroAdn('O ADN não retornou um lote válido. Nenhum documento foi marcado como sincronizado.');
+    // Mostra o motivo que o portal informou, com o código, em vez de um aviso genérico.
+    const motivos = recusas.map((e) => [String(e.Descricao ?? '').replace(/\s+/g, ' ').trim().slice(0, 200), e.Codigo && `(${e.Codigo})`].filter(Boolean).join(' ')).filter(Boolean);
+    throw new ErroAdn(motivos.length ? `O Portal Nacional recusou a consulta: ${motivos.join('; ').slice(0, 400)}`
+      : `O Portal Nacional respondeu sem a lista de notas e sem informar o motivo (HTTP ${status}).`);
   }
   return dados.LoteDFe;
 }

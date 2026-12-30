@@ -1,6 +1,7 @@
+import { cnpjValido } from './cnpj.js?v=202612292355';
 import { createClient } from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.49.4/+esm';
-import { SUPABASE_URL, SUPABASE_KEY } from './config.js?v=202612292330';
-import { criarTelaNacional } from './nacional.js?v=202612292330';
+import { SUPABASE_URL, SUPABASE_KEY } from './config.js?v=202612292355';
+import { criarTelaNacional } from './nacional.js?v=202612292355';
 
 const sb = createClient(SUPABASE_URL, SUPABASE_KEY);
 // Toda gravação feita pelo painel joga fora os dados guardados (guardado()), para a tela seguinte vir atualizada.
@@ -1404,6 +1405,8 @@ async function telaEmpresa(id, params) {
     e.preventDefault();
     const fd = new FormData(e.target);
     if (fd.get('uf') === 'DF' && String(fd.get('cnpj') || '').replace(/\D/g, '').length < 11) { toast('Empresa do DF: preencha o CNPJ (o download no DF é feito pelo CNPJ).'); return; }
+    const doc = String(fd.get('cnpj') || '').replace(/[.\s/-]/g, '');   // 11 dígitos = CPF (produtor rural)
+    if (doc && !/^\d{11}$/.test(doc) && !cnpjValido(doc)) { toast('CNPJ inválido: o dígito verificador não confere. Confira o número antes de salvar.'); e.target.cnpj.focus(); return; }
     const reg = {
       escritorio_id: fd.get('escritorio_id') || emp.escritorio_id,
       codigo: fd.get('codigo') || null, razao_social: fd.get('razao_social').trim(), cnpj: fd.get('cnpj') || null,
@@ -1456,7 +1459,9 @@ async function importarPlanilha(arq, escritorioId) {
     obrigacoes: ['impt_nfs', 'apuracao'].concat(c.reg >= 0 && regime(r[c.reg]) === 'simples' ? ['pgdas'] : []),
   }));
   if (!regs.length) return $('#imp').textContent = 'Nenhuma empresa encontrada na planilha.';
-  if (!confirm(`Importar ${regs.length} empresas para este escritório?`)) return;
+  const ruins = regs.filter(r => r.cnpj && !/^\d{11}$/.test(r.cnpj.replace(/\D/g, '')) && !cnpjValido(r.cnpj));
+  const aviso = ruins.length ? `\n\nAtenção: CNPJ inválido em ${ruins.length}:\n${ruins.slice(0, 10).map(r => `${r.razao_social} (${r.cnpj})`).join('\n')}${ruins.length > 10 ? '\n…' : ''}` : '';
+  if (!confirm(`Importar ${regs.length} empresas para este escritório?${aviso}`)) return;
   await q(sb.from('empresas').insert(regs));
   limparCache(); st.indice = null; toast(`${regs.length} empresas importadas.`); go('#/escritorio/' + escritorioId);
 }

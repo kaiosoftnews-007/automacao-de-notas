@@ -126,7 +126,7 @@ export function criarNfse({ q, tx, exigir, cifrar, decifrar, moduloLiberado, mon
       }
       if (atual.diaria && !diaria) {
         await c.query(`update nacional.empresas set proxima_busca = null
-          where office_id = $1 and status in ('ok', 'nao_consultada', 'procuracao', 'certificado')`, [office]);
+          where office_id = $1 and status in ('ok', 'nao_consultada', 'procuracao', 'certificado', 'cnpj')`, [office]);
       }
       if (remover || cifra) {
         await c.query(`update nacional.empresas set falhas_rede = 0
@@ -285,7 +285,7 @@ export function criarNfse({ q, tx, exigir, cifrar, decifrar, moduloLiberado, mon
           await c.query(`update nacional.empresas set status = $2, mensagem = $3,
             ultima_busca = now(), consultar_apos = now() + make_interval(mins => $4::int), falhas_rede = $6,
             proxima_busca = case when $5 then now() + make_interval(mins => $4::int) end where company_id = $1`,
-          [id, falha.code, mensagem, espera, e.diaria || !['procuracao', 'certificado'].includes(falha.code), falhasRede]);
+          [id, falha.code, mensagem, espera, e.diaria || !['procuracao', 'certificado', 'cnpj'].includes(falha.code), falhasRede]);
           return;
         }
 
