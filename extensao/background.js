@@ -66,6 +66,8 @@ chrome.runtime.onMessage.addListener((m, remetente, responder) => {
       if (m.dl) await mudarZips(z => { z[m.dl] = { em: Date.now() }; });   // 3.9.1: acompanha este ZIP até chegar na pasta
       return set({ proximoNome: { nome: m.nome, dl: m.dl || null, ate: Date.now() + 120000 } });
     }
+    if (m.tipo === 'guardarZip') return guardarZip(m.caminho, m.b64);
+    if (m.tipo === 'parou') return registrarParada(m);
     if (m.tipo === 'executar') return executar(m);
     if (m.tipo === 'salvarPc') return salvarPc(m.nome);
     if (m.tipo === 'lerPc') { const { pc, pcExcluido } = await get(['pc', 'pcExcluido']); return pc || (pcExcluido ? { excluido: pcExcluido } : null); }
@@ -339,6 +341,7 @@ async function salvarPc(nome) {
 
 let verifLigada = null;
 async function marcarVerificacao(parado) {
+  await set({ verifEm: parado ? Date.now() : null });
   if (verifLigada === parado) return;
   const { pc } = await get('pc'); if (!pc?.id) return;
   verifLigada = parado;
@@ -372,6 +375,46 @@ async function reabrirSefaz() {
   catch (_) { await chrome.windows.create({ url: SEFAZ_INICIO, focused: false }); }
 }
 
+// ================= 3.15.0: notas de Goiás guardadas no site; erro para tudo e avisa =================
+async function guardarZip(caminho, b64) {
+  const bin = atob(b64), bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  const r = await fetch(`${URL_SB}/storage/v1/object/notas-sefaz/${caminho}`, { method: 'POST', body: bytes, signal: AbortSignal.timeout(180_000),
+    headers: { apikey: CHAVE, Authorization: `Bearer ${await token()}`, 'Content-Type': 'application/zip', 'x-upsert': 'true' } })
+    .catch(() => { throw new Error('sem internet para enviar'); });
+  if (!r.ok) throw new Error(`o site recusou o envio (${r.status}: ${(await r.text()).slice(0, 120)})`);
+  return true;
+}
+
+// A parada fica guardada e vai para o painel assim que houver internet (tenta a cada minuto).
+async function registrarParada(m) {
+  await set({ parada: { execucao_id: m.execucao_id, texto: `Parou em ${m.empresa} (${m.lado === 'entrada' ? 'entrada' : 'saída'}). ${m.motivo}`, motivo: m.motivo, dls: m.dls || [], em: new Date().toISOString() } });
+  chrome.notifications.create('parou', { type: 'basic', iconUrl: 'icone.png', requireInteraction: true, priority: 2, title: 'A importação da Sefaz parou',
+    message: `${m.empresa}: ${m.motivo} No painel, clique em "Continuar de onde parou".` });
+  return enviarParada();
+}
+async function enviarParada() {
+  const { parada: p } = await get('parada'); if (!p) return true;
+  try {
+    for (const dl of p.dls) await api({ metodo: 'PATCH', caminho: `downloads?id=eq.${dl}&status=in.(fila,processando)`, corpo: { status: 'erro', mensagem: p.motivo.slice(0, 400), atualizado_em: new Date().toISOString() } });
+    if (p.execucao_id) await api({ metodo: 'PATCH', caminho: `execucoes?id=eq.${p.execucao_id}`, corpo: { status: 'com_erros', finalizada_em: p.em, mensagem: p.texto.slice(0, 500) } });
+    await set({ parada: null });
+  } catch (e) { console.warn('parada:', e.message); }
+  return true;
+}
+// Importação sem nenhum avanço há 20 min (internet caiu, página travada): para e avisa. Esperando a verificação humana, não conta.
+async function vigiar() {
+  const { pedido, exec, verifEm, reabriuEm } = await get(['pedido', 'exec', 'verifEm', 'reabriuEm']);
+  if (!exec?.rodando || exec.verif || verifEm || pedido) return;
+  if (Date.now() - Math.max(exec.atualizado || 0, reabriuEm || 0) < 20 * 60e3) return;
+  const item = exec.fila.find(i => ['consultando', 'pedindo', 'pedido'].includes(i.etapa)) || exec.fila.find(i => i.etapa === 'pendente');
+  if (!item) return;
+  if (item.etapa === 'consultando') Object.assign(item, { etapa: 'pendente', clicou: false });
+  const motivo = 'Ficou 20 minutos sem resposta (internet, Sefaz fora do ar ou login).';
+  await set({ exec: { ...exec, rodando: false, msg: `Parou em ${item.nome} · ${item.tipo}. ${motivo}` } });
+  await registrarParada({ execucao_id: exec.execucao_id || null, empresa: item.nome, lado: item.tipo, motivo, dls: exec.fila.filter(i => i.dl && (i === item || i.etapa === 'pedido')).map(i => i.dl) });
+}
+
 let sinalRodando = false;
 async function sinal() {
   if (sinalRodando) return; sinalRodando = true;
@@ -384,7 +427,9 @@ async function sinal() {
       await set({ pc: null, pcExcluido: pc.nome }); chrome.runtime.setUninstallURL(''); return;
     }
     if (!pc.chave) ligarRemocao();
+    await enviarParada();
     await reabrirSefaz().catch(e => console.warn('reabrirSefaz:', e.message));
+    await vigiar().catch(e => console.warn('vigiar:', e.message));
     if (await ocupado()) return;
     // 3.13.19: se este PC ainda tem execução "rodando" no painel (das últimas 2 h), não pega outra.
     // Antes, quando Goiás não chegava a começar, ele pegava pedido atrás de pedido e todos ficavam "rodando".

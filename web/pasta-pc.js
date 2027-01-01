@@ -1,7 +1,6 @@
-// Salva os ZIPs das NFS-e numa pasta deste computador: pasta mãe / empresa / NOTAS / MMAAAA.
+// Salva os ZIPs das notas (Portal Nacional e Sefaz) numa pasta deste computador: pasta mãe / empresa / NOTAS / MMAAAA.
 // O navegador grava direto na pasta escolhida (Chrome ou Edge); não usa a extensão nem o organizador.
 // Regra: usa as pastas que já existem, cria só as que faltam e nunca substitui arquivo.
-const TIPOS = [['tomadas', 'Tomadas'], ['prestadas', 'Prestadas'], ['cancelamentos', 'Cancelamentos']];
 
 // ---- nomes de pasta: mesma regra do Google Drive (supabase/functions/nacional/drive.mjs) ----
 const normal = t => String(t ?? '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toUpperCase().replace(/[^A-Z0-9]+/g, ' ').trim();
@@ -53,13 +52,28 @@ async function abrirOuCriar(pai, nome) {
   return pai.getDirectoryHandle(existe ?? nome, { create: !existe });
 }
 const iguais = (a, b) => a.length === b.length && a.every((x, i) => x === b[i]);
+// Conteúdo do ZIP (nome, tamanho e CRC de cada arquivo): a Sefaz gera um ZIP novo a cada pedido, mesmo com as mesmas notas.
+export function conteudoZip(b) {
+  const v = new DataView(b.buffer, b.byteOffset, b.byteLength);
+  let f = b.length - 22; while (f >= 0 && v.getUint32(f, true) !== 0x06054b50) f--;
+  if (f < 0) return null;
+  const n = v.getUint16(f + 10, true), l = []; let o = v.getUint32(f + 16, true);
+  for (let i = 0; i < n; i++) {
+    if (o + 46 > b.length || v.getUint32(o, true) !== 0x02014b50) return null;
+    const t = v.getUint16(o + 28, true);
+    l.push([new TextDecoder().decode(b.subarray(o + 46, o + 46 + t)), v.getUint32(o + 24, true), v.getUint32(o + 16, true)].join('|'));
+    o += 46 + t + v.getUint16(o + 30, true) + v.getUint16(o + 32, true);
+  }
+  return l.sort().join('\n');
+}
+const mesmoZip = (a, b) => { if (a.length === b.length && iguais(a, b)) return true; const x = conteudoZip(a); return !!x && x === conteudoZip(b); };
 /** Grava sem substituir: conteúdo igual não repete; diferente vira "nome (2).zip". Devolve true se gravou. */
 export async function gravarSemSubstituir(dir, base, dados) {
   const tem = new Map((await nomes(dir, 'file')).map(x => [x.toUpperCase(), x]));
   let nome = `${base}.zip`;
   for (let k = 2; tem.has(nome.toUpperCase()); k++) {
     const f = await (await dir.getFileHandle(tem.get(nome.toUpperCase()))).getFile();
-    if (f.size === dados.length && iguais(new Uint8Array(await f.arrayBuffer()), dados)) return false;
+    if (mesmoZip(new Uint8Array(await f.arrayBuffer()), dados)) return false;
     nome = `${base} (${k}).zip`;
   }
   const arq = await dir.getFileHandle(nome, { create: true });
@@ -69,7 +83,7 @@ export async function gravarSemSubstituir(dir, base, dados) {
   return true;
 }
 
-/** empresas: as do painel, com notas no mês. baixar(empresa, tipo) -> Uint8Array. aoAndar(andamento) a cada empresa. */
+/** empresas: [{ codigo, nome, zips: [[tipo, título]] }]. baixar(empresa, tipo) -> Uint8Array. aoAndar(andamento) a cada empresa. */
 export async function salvarTudo(mae, empresas, comp, baixar, aoAndar) {
   const r = { total: empresas.length, feitas: 0, salvos: 0, iguais: 0, erros: [] }, mes = mesPasta(comp);
   const pastas = await nomes(mae, 'directory');   // pasta mãe fora do ar: para aqui, com o motivo
@@ -77,9 +91,8 @@ export async function salvarTudo(mae, empresas, comp, baixar, aoAndar) {
   for (const e of empresas) {
     try {
       const zips = [];
-      for (const [tipo, titulo] of TIPOS) {
-        const tem = tipo === 'cancelamentos' ? e.tomadas_canceladas + e.prestadas_canceladas : e[tipo];
-        if (tem) zips.push([titulo, await baixar(e, tipo)]);   // baixa antes de criar pasta: se falhar, não deixa pasta vazia
+      for (const [tipo, titulo] of e.zips) {
+        zips.push([titulo, await baixar(e, tipo)]);   // baixa antes de criar pasta: se falhar, não deixa pasta vazia
       }
       let nome = acharPasta(pastas, e);
       const existe = !!nome;

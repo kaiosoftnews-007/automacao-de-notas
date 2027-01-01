@@ -1,8 +1,8 @@
 // Portal Nacional (NFS-e): notas de serviço tomadas e prestadas. A busca roda na função do Supabase (supabase/functions/nacional).
-import { NACIONAL_URL } from './config.js?v=202701011700';
-import { cnpjValido } from './cnpj.js?v=202701011700';
-import * as pc from './pasta-pc.js?v=202701011700';
-import { resumir, relatorioHtml, gerarPdf, zipar } from './relatorio-nfse.js?v=202701011700';
+import { NACIONAL_URL } from './config.js?v=202701011730';
+import { cnpjValido } from './cnpj.js?v=202701011730';
+import * as pc from './pasta-pc.js?v=202701011730';
+import { resumir, relatorioHtml, gerarPdf, zipar } from './relatorio-nfse.js?v=202701011730';
 
 const SIT = {   // situação: [cor do selo, texto, cor da bolinha]
   importadas: ['ok', 'Com notas', 'g'], sem_movimento: ['sm', 'Sem movimento', 'z'], nao_consultada: ['na', 'Não consultada', 'z'],
@@ -308,7 +308,7 @@ export function criarTelaNacional(f) {
     };
     fm.pasta.oninput = pintar; pintar();
     fm.onsubmit = ev => { ev.preventDefault(); agir(fm.querySelector('.btn.p'), 'drivesalvar', { ativo: fm.ativo.checked, pasta: fm.pasta.value }, 'Google Drive salvo.'); };
-    $('#denv').onclick = ev => agir(ev.currentTarget, 'driveenviar', { competencia: comp() }, x => x.novos ? `${plural(x.novos, 'empresa entrou', 'empresas entraram')} na fila do Drive.` : `Nenhuma nota de ${compNome(st.comp)} para enviar.`);
+    $('#denv').onclick = ev => agir(ev.currentTarget, 'driveenviar', { competencia: comp() }, x => x.novos || x.sefaz ? `Na fila do Drive: ${[x.novos && plural(x.novos, 'empresa do Portal', 'empresas do Portal'), x.sefaz && plural(x.sefaz, 'arquivo da Sefaz', 'arquivos da Sefaz')].filter(Boolean).join(' e ')}.` : `Nenhuma nota de ${compNome(st.comp)} para enviar.`);
     // Enquanto há envio pendente, atualiza só a linha de situação (não mexe no que está sendo digitado).
     const acompanhar = async () => {
       if (vez !== st.vez || !$('#dsit')) return;
@@ -321,7 +321,7 @@ export function criarTelaNacional(f) {
   let salvandoPc = null;   // { esc, comp, r, fim, faltam, erro }: continua valendo se a pessoa trocar de tela
   const naoFechar = ev => { ev.preventDefault(); ev.returnValue = ''; };
   function andamentoPc() {
-    const s = salvandoPc; if (!s || s.esc !== u.esc) return '';
+    const s = salvandoPc, cx = $('#cpc'); if (!s || !cx || s.esc !== cx.dataset.esc || s.fonte !== cx.dataset.fonte) return '';
     const r = s.r, lista = l => l.slice(0, 8).join('') + (l.length > 8 ? `<div class="sub">e mais ${l.length - 8}</div>` : '');
     if (s.erro) return `<div class="msg err">${h(s.erro)}</div>`;
     if (!r) return '<div class="proxima">Preparando…</div>';
@@ -333,9 +333,11 @@ export function criarTelaNacional(f) {
       ${s.fim && s.faltam.length ? `<div><div class="sub">Ainda sem busca concluída neste mês (${s.faltam.length}):</div>${lista(s.faltam.map(x => `<div style="font-size:13px">${h(x)}</div>`))}</div>` : ''}`;
   }
   const pintarPc = () => { if ($('#pcand')) $('#pcand').innerHTML = andamentoPc(); if ($('#pcsalvar')) $('#pcsalvar').disabled = !!salvandoPc && !salvandoPc.fim; if ($('#pcpasta')) $('#pcpasta').disabled = !!salvandoPc && !salvandoPc.fim; };
-  async function cartaoPc(exemplo) {
+  // fonte: 'portal' (Tomadas, Prestadas, Cancelamentos) ou 'sefaz' (Entrada, Saida)
+  async function cartaoPc(exemplo, esc = u.esc, fonte = 'portal') {
     const cx = $('#cpc'); if (!cx) return;
-    const esc = u.esc, pasta = pc.suportado() ? await pc.lembrada(esc) : null;
+    cx.dataset.esc = esc; cx.dataset.fonte = fonte;
+    const pasta = pc.suportado() ? await pc.lembrada(esc) : null;
     if (!cx.isConnected) return;
     const topo = (cor, t) => `<div style="display:flex;align-items:center;gap:10px"><h2 style="margin-right:auto">Salvar neste computador</h2><span class="pill ${cor}">${t}</span></div>`;
     if (!pc.suportado()) { cx.innerHTML = `${topo('na', 'Indisponível')}<div class="sub">Abra o painel no Chrome ou no Edge do computador que vai receber as notas.</div>`; return; }
@@ -346,27 +348,55 @@ export function criarTelaNacional(f) {
         <span style="flex:1;min-width:0;display:flex;align-items:center;gap:10px;padding:0 12px"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="var(--gold)" stroke-width="2" stroke-linejoin="round" aria-hidden="true"><path d="M3 6a1 1 0 011-1h5l2 3h9a1 1 0 011 1v9a1 1 0 01-1 1H4a1 1 0 01-1-1z"/></svg><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap${pasta ? '' : ';color:var(--muted)'}">${pasta ? h(pasta.name) : 'Nenhuma pasta escolhida'}</span></span>
         <span style="display:flex;align-items:center;padding:0 16px;border-left:1px solid var(--field);background:var(--soft);font-weight:600">Procurar...</span></button>
         <span class="sub" style="font-weight:400">${pasta ? 'O navegador mostra só o nome da pasta, não o caminho inteiro.' : 'Ex.: abra C:, empresas, clique em cleber e em "Selecionar pasta".'}</span></div>
-      <div class="proxima"><b>Vai ficar assim:</b><br>${h([pasta ? pasta.name : '(pasta mãe)', exemplo ? pc.nomePasta(exemplo) : '(empresa)', 'NOTAS', m].join('\\'))}<br><b>Tomadas_${m}.zip · Prestadas_${m}.zip · Cancelamentos_${m}.zip</b></div>
+      <div class="proxima"><b>Vai ficar assim:</b><br>${h([pasta ? pasta.name : '(pasta mãe)', exemplo ? pc.nomePasta(exemplo) : '(empresa)', 'NOTAS', m].join('\\'))}<br><b>${(fonte === 'sefaz' ? ['Entrada', 'Saida'] : ['Tomadas', 'Prestadas', 'Cancelamentos']).map(t => `${t}_${m}.zip`).join(' · ')}</b></div>
       <div class="sub">Usa as pastas que já existem e cria só as que faltarem. Não substitui nada: arquivo com o mesmo nome e conteúdo diferente é salvo como "(2)".</div>
       ${pasta ? `<div><button type="button" class="btn p" id="pcsalvar">Baixar ${compNome(st.comp)} neste computador</button></div>` : ''}<div id="pcand" style="display:flex;flex-direction:column;gap:10px"></div>`;
     pintarPc();
-    $('#pcpasta').onclick = async () => { try { if (await pc.escolher(esc)) cartaoPc(exemplo); } catch (e) { toast(e.message); } };
-    if (pasta) $('#pcsalvar').onclick = () => salvarNoPc(esc, pasta);
+    $('#pcpasta').onclick = async () => { try { if (await pc.escolher(esc)) cartaoPc(exemplo, esc, fonte); } catch (e) { toast(e.message); } };
+    if (pasta) $('#pcsalvar').onclick = () => salvarNoPc(esc, pasta, fonte);
   }
-  async function salvarNoPc(esc, pasta) {
+  async function doPortal(esc, mes) {
+    const { empresas } = await chamar('painel', { escritorio: esc, competencia: mes });
+    const ativas = empresas.filter(e => e.ativa);
+    return { faltam: ativas.filter(e => !e.concluida_em).map(e => e.nome),
+      empresas: ativas.filter(e => e.tomadas + e.prestadas > 0).map(e => ({ ...e, zips: [['tomadas', 'Tomadas', e.tomadas], ['prestadas', 'Prestadas', e.prestadas], ['cancelamentos', 'Cancelamentos', e.tomadas_canceladas + e.prestadas_canceladas]].filter(x => x[2]) })),
+      baixar: async (e, tipo) => new Uint8Array(await (await chamar('arquivopc', { escritorio: esc, competencia: mes, empresa: e.id, tipo }, true)).arrayBuffer()) };
+  }
+  async function daSefaz(esc, mes) {
+    const b = await f.carregarBase(esc, mes + '-01', true), vale = Date.now() - 30 * 86400000;
+    const goias = b.empresas.filter(e => e.ie && !f.ehDF(e));
+    const zips = e => [['entrada', 'Entrada'], ['saida', 'Saida']].filter(([t]) => { const d = b.dlMap[e.id + t]; return d?.status === 'concluido' && d.guardado_em && new Date(d.guardado_em) > vale; });
+    return { faltam: goias.filter(e => f.faltaSefaz(b, e)).map(e => e.razao_social),
+      empresas: goias.map(e => ({ id: e.id, codigo: e.codigo, nome: e.razao_social, zips: zips(e) })).filter(e => e.zips.length),
+      baixar: async (e, tipo) => { const { data, error } = await sb.storage.from('notas-sefaz').download(`${esc}/${mes}/${e.id}/${tipo}.zip`); if (error) throw new Error('Não consegui baixar o ZIP do site. Tente de novo.'); return new Uint8Array(await data.arrayBuffer()); } };
+  }
+  async function salvarNoPc(esc, pasta, fonte) {
     if (salvandoPc && !salvandoPc.fim) return;
-    const s = salvandoPc = { esc, comp: comp(), r: null, fim: false, faltam: [], erro: '' };
+    const s = salvandoPc = { esc, fonte, comp: comp(), r: null, fim: false, faltam: [], erro: '' };
     pintarPc(); addEventListener('beforeunload', naoFechar);
     try {
       if (!await pc.permitir(pasta)) throw new Error('O navegador não recebeu a permissão para gravar na pasta. Clique de novo e escolha "Permitir".');
-      const { empresas } = await chamar('painel', { escritorio: esc, competencia: s.comp });
-      const ativas = empresas.filter(e => e.ativa);
-      s.faltam = ativas.filter(e => !e.concluida_em).map(e => e.nome);
-      s.r = await pc.salvarTudo(pasta, ativas.filter(e => e.tomadas + e.prestadas > 0), s.comp,
-        async (e, tipo) => new Uint8Array(await (await chamar('arquivopc', { escritorio: esc, competencia: s.comp, empresa: e.id, tipo }, true)).arrayBuffer()),
-        r => { s.r = r; pintarPc(); });
+      const x = await (fonte === 'sefaz' ? daSefaz : doPortal)(esc, s.comp);
+      s.faltam = x.faltam;
+      s.r = await pc.salvarTudo(pasta, x.empresas, s.comp, x.baixar, r => { s.r = r; pintarPc(); });
     } catch (e) { s.erro = pc.motivo(e); }
     s.fim = true; removeEventListener('beforeunload', naoFechar); pintarPc();
+  }
+  /** Cartão da tela da Sefaz: com Drive, mostra para onde vai; sem Drive, "Salvar neste computador". */
+  async function destinoSefaz(esc, exemplo) {
+    const cx = $('#cdest'); if (!cx) return;
+    let d = null;
+    try { d = await chamar('drive', { escritorio: esc }); } catch (e) { console.warn(e.message); }
+    if (!cx.isConnected) return;
+    const ligar = `#/importacao?fonte=portal&esc=${esc}&aba=config`;
+    if (!d?.conectado || !d.ativo) {
+      cx.innerHTML = `<section class="card pad" id="cpc" style="display:flex;flex-direction:column;gap:14px"></section><div class="sub">${d?.conectado ? 'O Google Drive está conectado, mas desligado.' : 'Prefere que vá direto para o Google Drive?'} <a href="${ligar}">${d?.conectado ? 'Ligar o salvamento no Drive' : 'Conectar o Google Drive'}</a></div>`;
+      return cartaoPc(exemplo, esc, 'sefaz');
+    }
+    cx.innerHTML = `<section class="card pad" style="display:flex;flex-direction:column;gap:14px"><div style="display:flex;align-items:center;gap:10px"><h2 style="margin-right:auto">Salvar no Google Drive</h2><span class="pill ${d.reconectar ? 'er' : 'ok'}">${d.reconectar ? 'Desconectado' : 'Conectado'}</span></div>
+      <div class="sub">${h(d.email || 'Conta conectada')} · a mesma conexão do Portal Nacional. A extensão manda as notas de Goiás para o site e o site salva na pasta da empresa, em NOTAS e no mês.</div>
+      ${d.sefaz_erro ? `<div class="msg err">${h(d.sefaz_erro)}</div>` : ''}<div class="sub">${d.sefaz_pendentes ? `${plural(d.sefaz_pendentes, 'arquivo na fila', 'arquivos na fila')} para o Drive.` : 'Nenhum arquivo na fila.'}</div>
+      <div><a class="btn s" style="display:inline-flex;align-items:center;text-decoration:none" href="${ligar}">${d.reconectar ? 'Conectar de novo' : 'Configurar o Drive'}</a></div></section>`;
   }
   // ---- Entrou nota depois da primeira busca do mês fechado? ----
   function cartaoNovidades(E, temA1) {
@@ -388,7 +418,7 @@ export function criarTelaNacional(f) {
   const doCadastro = e => /^[A-Za-z]:[\\/]+(Meu Drive|My Drive)([\\/]|$)/i.test(e?.pasta || '') ? e.pasta : '';
 
   const painelDe = (escritorio, competencia) => () => chamar('painel', { escritorio, competencia });
-  return async function telaNacional(esc, aba) {
+  const tela = async function telaNacional(esc, aba) {
     const vez = ++st.vez;
     st.nacional = () => telaNacional(esc, aba);
     st.reexibir = aba === 'notas' ? st.nacional : null;   // formulário não se redesenha sozinho
@@ -541,4 +571,6 @@ export function criarTelaNacional(f) {
     $$('[data-liga]').forEach(b => b.onclick = () => { const e = achar(b.dataset.liga); agir(b, 'empresa', { empresa: e.id, ativa: true }, 'Empresa habilitada.'); });
     $$('[data-acesso]').forEach(b => b.onclick = () => editarAcesso(achar(b.dataset.acesso), b.dataset.comecar));
   };
+  tela.destinoSefaz = destinoSefaz;
+  return tela;
 }

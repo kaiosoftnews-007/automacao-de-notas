@@ -1,7 +1,7 @@
-import { cnpjValido } from './cnpj.js?v=202701011700';
+import { cnpjValido } from './cnpj.js?v=202701011730';
 import { createClient } from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.49.4/+esm';
-import { SUPABASE_URL, SUPABASE_KEY } from './config.js?v=202701011700';
-import { criarTelaNacional } from './nacional.js?v=202701011700';
+import { SUPABASE_URL, SUPABASE_KEY } from './config.js?v=202701011730';
+import { criarTelaNacional } from './nacional.js?v=202701011730';
 
 const sb = createClient(SUPABASE_URL, SUPABASE_KEY);
 // Toda gravação feita pelo painel joga fora os dados guardados (guardado()), para a tela seguinte vir atualizada.
@@ -405,7 +405,7 @@ function abrirAjuda() {
       <p><b>Buscar:</b> aperte <kbd>Ctrl</kbd> + <kbd>K</kbd> (ou <kbd>/</kbd>) em qualquer tela e digite o nome, o código, o CNPJ ou a IE da empresa.</p>
       <p><b>Ao vivo:</b> Painel geral, importação, atividades e alertas se atualizam sozinhos a cada 30 segundos. Clique em "Ao vivo" para atualizar na hora.</p>
       <p><b>Cartões:</b> clique num cartão de número para abrir a lista só com aquelas empresas.</p>
-      <p><b>Cores do download:</b> <span class="pill ok">OK</span> ZIP na pasta · <span class="pill pe">Na fila</span> pedido feito, esperando · <span class="pill pe">Atenção</span> um lado veio sem notas · <span class="pill er">Erro</span> precisa refazer · <span class="pill na">Não baixado</span> ainda não pedido.</p>
+      <p><b>Cores do download:</b> <span class="pill ok">OK</span> nota importada · <span class="pill pe">Na fila</span> pedido feito, esperando · <span class="pill pe">Atenção</span> um lado veio sem notas · <span class="pill er">Erro</span> precisa refazer · <span class="pill na">Não baixado</span> ainda não pedido.</p>
       <p><b>Atividades mensais:</b> clique no quadradinho da obrigação para trocar: Pendente → OK → N/A → Atraso. Impt. Sefaz e Impt. Portal se marcam sozinhas pela importação.</p>
       <p><b>Várias empresas:</b> marque as caixinhas na Importação para baixar ou exportar só as escolhidas, e nas Atividades mensais para marcar todas de uma vez.</p>
       <p><b>Tabelas:</b> clique no título de uma coluna para ordenar; clique de novo para inverter.</p>
@@ -439,7 +439,8 @@ function ligarAlertas(depois) {
     if (bt.dataset.acao === 'atualizar_senha') return go('#/acesso?esc=' + bt.dataset.esc + '&cont=padrao');
     if (['certificado_a1', 'google_drive'].includes(bt.dataset.acao)) return go('#/importacao?fonte=portal&esc=' + bt.dataset.esc + '&aba=config');
     if (bt.dataset.acao === 'ver_notas') { if (bt.dataset.comp) st.comp = bt.dataset.comp + '-01'; return go('#/importacao?fonte=portal&esc=' + bt.dataset.esc); }
-    await pedirExecucao(bt.dataset.esc);
+    if (bt.dataset.acao === 'tentar_de_novo') { if (!await baixarTodas(bt.dataset.esc, true)) return; }
+    else await pedirExecucao(bt.dataset.esc);
     await q(sb.from('alertas').update({ resolvido_em: new Date().toISOString(), resolvido_por: st.session.user.id }).eq('id', bt.dataset.id));
     carregarMenu(true); depois();
   });
@@ -587,7 +588,7 @@ async function resumoNacional(comp) {
 async function buscarBase(escritorioId, comp) {
   const doEsc = c => escritorioId ? c.eq('escritorio_id', escritorioId) : c;
   const emp = () => doEsc(sb.from('empresas').select('*').eq('ativa', true)).order('razao_social').order('id');
-  const dl = () => doEsc(sb.from('downloads').select('empresa_id,tipo,status,qtd_notas,mensagem,atualizado_em').eq('competencia', comp)).order('atualizado_em').order('id');
+  const dl = () => doEsc(sb.from('downloads').select('empresa_id,tipo,status,qtd_notas,mensagem,atualizado_em,guardado_em,drive_em,drive_erro').eq('competencia', comp)).order('atualizado_em').order('id');
   const [escritorios, empresas, downloads, entregas, nacional] = await Promise.all([
     parte('escs', () => q(sb.from('escritorios').select('*').order('nome'))),
     parte('emps|' + (escritorioId || '*'), () => todos(emp)), todos(dl),
@@ -621,11 +622,35 @@ function statusDownload(b, emp) {
   const e = b.dlMap[emp.id + 'entrada'], s = b.dlMap[emp.id + 'saida'];
   const lista = [emp.baixar_entrada && e, emp.baixar_saida && s].filter(x => x !== false);
   if (!lista.length) return ['na', 'Desligado'];
+  if (lista.some(x => x?.status === 'erro')) return ['er', 'Erro'];
   if (lista.some(x => !x)) return ['na', 'Não baixado'];
-  if (lista.some(x => x.status === 'erro')) return ['er', 'Erro'];
   if (lista.some(x => ['fila', 'processando'].includes(x.status))) return ['pe', 'Na fila'];
   if (lista.some(x => x.status === 'sem_notas')) return ['pe', 'Atenção'];
   return ['ok', 'OK'];
+}
+// Falta importar da Sefaz neste mês? Em Goiás só vale o que já está no site (extensão 3.15.0); o DF continua indo para a pasta.
+const faltaSefaz = (b, e) => baixaSefaz(e) && ['entrada', 'saida'].some(t => { const d = b.dlMap[e.id + t];
+  return e['baixar_' + t] && !(d && (d.status === 'sem_notas' || d.status === 'concluido' && (ehDF(e) || d.guardado_em))); });
+const ieOuCnpj = e => e.ie || String(e.cnpj || '').replace(/\D/g, '');
+// "Baixar todas": se parte do mês já foi importada, pergunta se continua de onde parou ou refaz tudo.
+async function baixarTodas(escId, soContinuar = false) {
+  limparCache(); const b = await carregarBase(escId), lista = b.empresas.filter(e => baixaSefaz(e) && (e.baixar_entrada || e.baixar_saida)), falta = lista.filter(e => faltaSefaz(b, e));
+  let modo = falta.length === lista.length ? 'tudo' : 'continuar';
+  if (!soContinuar && falta.length < lista.length) modo = await new Promise(ok => {
+    const fundo = document.createElement('div'); fundo.className = 'modal-fundo';
+    fundo.innerHTML = `<div class="card modal" role="dialog" aria-modal="true"><h2 style="font-size:18px">${falta.length ? 'Continuar de onde parou?' : 'Este mês já foi importado'}</h2>
+      <div class="sub">${compNome(st.comp)}: ${n(lista.length - falta.length)} de ${n(lista.length)} empresas já importadas${falta.length ? `. Faltam ${n(falta.length)}.` : '. Baixar de novo busca tudo outra vez, com o que entrou depois.'}</div>
+      <div style="display:flex;gap:10px;justify-content:flex-end;flex-wrap:wrap"><button type="button" class="btn" data-m="">Cancelar</button><button type="button" class="btn ${falta.length ? '' : 'p'}" data-m="tudo">Baixar todas de novo</button>${falta.length ? `<button type="button" class="btn p" data-m="continuar">Continuar (${falta.length})</button>` : ''}</div></div>`;
+    document.body.appendChild(fundo);
+    const fechar = v => { fundo.remove(); ok(v); };
+    fundo.querySelectorAll('[data-m]').forEach(x => x.onclick = () => fechar(x.dataset.m));
+    fundo.onclick = e => { if (e.target === fundo) fechar(''); }; fundo.onkeydown = e => { if (e.key === 'Escape') fechar(''); };
+    fundo.querySelector('.btn.p').focus();
+  });
+  if (!modo) return false;
+  if (modo === 'continuar' && !falta.length) { toast('Não falta nenhuma empresa neste mês.'); return false; }
+  await pedirExecucao(escId, modo === 'continuar' ? falta.map(ieOuCnpj).join(',') : null);
+  return true;
 }
 const qtd = (b, emp, tipo) => { const d = b.dlMap[emp.id + tipo]; return d && d.status !== 'erro' ? (d.qtd_notas ?? 0) : null; };
 
@@ -816,8 +841,8 @@ async function telaPainel() {
   });
   $$('[data-baixar-esc]').forEach(bt => bt.onclick = async () => {
     const r = porEsc.find(x => x.es.id === bt.dataset.baixarEsc);
-    if (!await confirmar(`Baixar ${r.es.nome}?`, `Pede as notas de ${compNome(st.comp)} de todas as ${r.base} empresas com IE deste escritório.`, 'Baixar agora', 'p')) return;
-    await pedirExecucao(r.es.id); telaPainel();
+    if (!r.ok && !await confirmar(`Baixar ${r.es.nome}?`, `Pede as notas de ${compNome(st.comp)} de todas as ${r.base} empresas com IE deste escritório.`, 'Baixar agora', 'p')) return;
+    if (await baixarTodas(r.es.id)) telaPainel();
   });
   ligarAlertas(telaPainel);
 }
@@ -1133,7 +1158,13 @@ async function telaSefaz(id, aba = 'empresas') {
     if (l === 'Na fila') { const d = ds.find(x => ['fila', 'processando'].includes(x.status)); return linha(`${d.mensagem || (d.status === 'processando' ? 'Baixando…' : 'Na fila, esperando a vez')} · ${haQuanto(d.atualizado_em)}`); }
     if (semMovTudo(b, e)) return linha('Sem notas de entrada nem de saída no mês');
     if (l === 'Atenção') return linha('Um dos lados veio sem notas · ' + quando(ult.atualizado_em));
-    if (c === 'ok') return linha('Baixado ' + quando(ult.atualizado_em));
+    if (c === 'ok' && !eDF(e) && ult.guardado_em) {
+      const cz = ds.filter(x => x.status === 'concluido'), fim = new Date(new Date(ult.guardado_em).getTime() + 30 * 86400000), errD = cz.find(x => x.drive_erro && !x.drive_em);
+      if (cz.every(x => x.drive_em)) return linha('Salvo no Google Drive · ' + quando(ult.drive_em || cz[0].drive_em));
+      if (errD) return linha('No site, mas não foi para o Drive: ' + errD.drive_erro, 'er-t');
+      return linha(fim > new Date() ? `Guardado no site até ${fim.toLocaleDateString('pt-BR')}` : `Importado ${quando(ult.guardado_em)} · o ZIP já saiu do site`);
+    }
+    if (c === 'ok') return linha('Baixado na pasta ' + quando(ult.atualizado_em));
     return '';
   };
   if (aba === 'empresas') {
@@ -1166,10 +1197,15 @@ async function telaSefaz(id, aba = 'empresas') {
         <td><span class="pill ${ST_DL[d.status][0]}">${ST_DL[d.status][1]}</span></td><td class="sub">${h(d.mensagem || d.arquivo || '')}</td></tr>`).join('')}
       </tbody></table>` : '<div class="empty">Nenhum download ainda.</div>'}</div>`;
   }
+  // Parou no meio? Mostra o motivo e continua da empresa que deu erro.
+  const ultEx = (await q(sb.from('execucoes').select('status,mensagem,finalizada_em').eq('escritorio_id', id).eq('competencia', st.comp).order('solicitada_em', { ascending: false }).limit(1)).catch(() => []))[0];
+  const nFalta = b.empresas.filter(e => faltaSefaz(b, e)).length;
+  const parou = ultEx?.mensagem && ultEx.status === 'com_erros' && nFalta ? `<section class="card run" style="grid-template-columns:1fr auto;border-color:var(--er)"><div><div class="t">A importação parou</div><div class="d">${h(ultEx.mensagem)} ${ultEx.finalizada_em ? quando(ultEx.finalizada_em) + '.' : ''} O que já foi importado não será refeito.</div></div><button type="button" class="btn p" id="continuar" style="white-space:nowrap">Continuar de onde parou (${nFalta})</button></section>` : '';
   const chipErro = 'data-ir-chip="erro" title="Mostrar as empresas com erro"';
   await layout(vez, 'importacao', `${topoImportacao(b.escritorios, id, 'sefaz', `${seletorPc(es, pcs)}
         <button type="button" class="btn p" id="baixar" title="Baixar as notas de todas as empresas deste escritório">▶ Baixar todas</button>`)}
     ${abasSefaz(aba)}
+    ${parou}
     ${goias.some(e => !e.contador_id) && (!cred || cred.situacao === 'recusada') ? `<section class="card run" style="grid-template-columns:1fr auto"><div><div class="t">${cred ? 'A Sefaz recusou a senha do contador' : 'Falta o login do contador'}</div><div class="d">${cred ? 'Atualize a senha para voltar a baixar.' : 'Sem ele, as notas de Goiás não são baixadas.'}</div></div><button type="button" class="btn s p" data-aba="config">Configurar</button></section>` : ''}
     <section class="kpis">
       ${kpi({ ico: 'baixar', cor: D.erro ? 'vm' : D.base && D.ok === D.base ? 'vd' : 'az', l: 'Downloads concluídos', v: D.ok, de: 'de ' + D.base, attrs: `data-ir-chip="${D.erro ? 'erro' : D.fila ? 'fila' : D.nao ? 'nao' : 'ok'}" title="Mostrar ${D.erro ? 'as empresas com erro' : D.fila ? 'as que estão na fila' : D.nao ? 'as que faltam baixar' : 'as concluídas'}"`,
@@ -1210,7 +1246,8 @@ async function telaSefaz(id, aba = 'empresas') {
   }
   $$('[data-ir-chip]').forEach(c => c.onclick = () => { fe.chip = c.dataset.irChip; fe.q = ''; endereco('empresas'); if (aba !== 'empresas') return telaSefaz(id, 'empresas'); $('#fq').value = ''; filtrar(); atualizarSel(); $('.chips')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' }); });
   ligarSeletorPc(id);
-  $('#baixar').onclick = () => pedirExecucao(id);
+  $('#baixar').onclick = () => baixarTodas(id);
+  if ($('#continuar')) $('#continuar').onclick = () => baixarTodas(id, true);
   $$('[data-baixar-ie]').forEach(bt => bt.onclick = ev => { ev.stopPropagation(); pedirExecucao(id, bt.dataset.baixarIe); });
   // Selecionar algumas empresas e baixar só elas
   const caixas = () => $$('.selEmp').filter(cx => !cx.closest('tr').hidden);   // só as que estão aparecendo
@@ -1868,16 +1905,17 @@ async function telaRotina(id, execucaoId = null, naImportacao = false) {
           <label class="f">Tentativas quando der erro<select name="tentativas">${[1, 2, 3, 5].map(x => `<option ${x === r.tentativas ? 'selected' : ''}>${x}</option>`).join('')}</select></label></div>
         <div class="proxima" id="proxima"></div>
       </section></div>
+      <div style="display:flex;flex-direction:column;gap:24px"><div id="cdest" style="display:flex;flex-direction:column;gap:10px"></div>
       <section class="card pad" style="display:flex;flex-direction:column;gap:14px">
         <div style="display:flex;align-items:center;gap:10px"><h2 style="margin-right:auto">Onde salvar e quem avisar</h2><span id="pdrive"></span></div>
         <label class="f">Pasta mãe (onde ficam as pastas das empresas)<input name="pasta_destino" value="${h(r.pasta_destino)}" placeholder="C:\\Clientes"></label>
         <div class="proxima" id="pex"></div>
-        <div class="sub">Empresa com pasta no cadastro usa a do cadastro. As pastas que já existem são usadas; só o que faltar é criado.</div>
+        <div class="sub">Vale para o Google Drive e para as empresas do DF. Sem Drive, as notas de Goiás ficam no site e vão para a pasta escolhida em "Salvar neste computador". Empresa com pasta no cadastro usa a do cadastro. As pastas que já existem são usadas; só o que faltar é criado.</div>
         <label class="chk"><input type="checkbox" name="avisar_email" ${r.avisar_email ? 'checked' : ''}>Avisar por e-mail quando der erro</label>
         <label class="chk"><input type="checkbox" name="resumo_diario" ${r.resumo_diario ? 'checked' : ''}>Resumo diário: empresa, notas de entrada e de saída</label>
         <label class="chk"><input type="checkbox" name="avisar_whatsapp" ${r.avisar_whatsapp ? 'checked' : ''}>Avisar por WhatsApp</label>
         <div style="display:flex;gap:10px;justify-content:flex-end"><button type="button" class="btn" id="agora">Rodar agora</button><button class="btn p" type="submit">Salvar rotina</button></div>
-      </section>
+      </section></div>
     </form>
     <section class="card tbl-wrap">
       <div class="pad" style="padding-bottom:8px;display:flex;gap:10px;align-items:center;flex-wrap:wrap"><h2>${execucaoId ? 'Detalhes da execução' : 'Última execução'}</h2>${ult ? `<span class="pill ${EXE[ult.status][0]}">${h(EXE[ult.status][1])}</span><span class="sub">${ult.origem === 'manual' ? 'Pedida manualmente' : 'Agendada'} · ${quando(ult.solicitada_em)}${ult.competencia ? ' · ' + compNome(ult.competencia) : ''}</span>${['pendente', 'aguardando_pc', 'rodando'].includes(ult.status) ? '<button type="button" class="btn del" id="parar" style="margin-left:auto" title="Para a que está rodando e as que estão na fila deste escritório (Goiás e DF)">Parar tudo deste escritório</button>' : ''}` : ''}</div>
@@ -1915,6 +1953,7 @@ async function telaRotina(id, execucaoId = null, naImportacao = false) {
       + (nome ? 'O computador precisa estar ligado e com o Chrome aberto nesse horário; se estiver desligado, roda assim que ligar.'
               : '<b>Nenhum computador com nome:</b> dê um nome no ícone da extensão do computador que vai baixar e escolha ele em "Baixar em".');
   };
+  if (naImportacao) { const ex = emps?.find(e => e.ie && !eDF(e)); telaNacional.destinoSefaz(id, ex && { codigo: ex.codigo, nome: ex.razao_social }); }
   const mostrarFreq = () => {
     $$('[data-freq]').forEach(b => { b.classList.toggle('on', b.dataset.freq === freq); b.setAttribute('aria-pressed', b.dataset.freq === freq); });
     $('#blocoSemana').hidden = freq !== 'semanal'; $('#blocoMes').hidden = freq !== 'mensal'; proxima();
@@ -1940,7 +1979,7 @@ async function telaRotina(id, execucaoId = null, naImportacao = false) {
   ligarSeletorPc(id);
   if ($('#pc')) $('#pc').addEventListener('change', proxima);
   mostrarFreq();
-  $('#agora').onclick = async () => { await pedirExecucao(id); telaRotina(id, null, naImportacao); };
+  $('#agora').onclick = async () => { if (await baixarTodas(id)) telaRotina(id, null, naImportacao); };
   // 3.13.16: parar a execução. A extensão confere a cada 20 s e para sozinha; o que já baixou fica.
   if ($('#parar')) $('#parar').onclick = async () => {
     if (!(await confirmar('Parar tudo deste escritório?', 'Para a execução que está rodando e as que estão na fila (Goiás e DF). O computador para em até 1 minuto. O que já foi baixado continua na pasta.', 'Parar tudo'))) return;
@@ -1976,7 +2015,7 @@ function naoEncontrado(titulo, texto) {
 }
 
 // ---------- Portal Nacional (NFS-e) ----------
-const telaNacional = criarTelaNacional({ sb, st, h, $, $$, q, n, quando, toast, layout, kpi, confirmar, compOpcoes, compNome, go, semAcento, topoImportacao, ligarImportacao, limparCache, eAdmin, guardado });
+const telaNacional = criarTelaNacional({ sb, st, h, $, $$, q, n, quando, toast, layout, kpi, confirmar, compOpcoes, compNome, go, semAcento, topoImportacao, ligarImportacao, limparCache, eAdmin, guardado, ehDF, faltaSefaz, carregarBase: (esc, comp) => { limparCache(); return buscarBase(esc, comp); } });
 
 // ---------- roteador ----------
 async function rota() {
