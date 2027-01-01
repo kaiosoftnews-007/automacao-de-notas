@@ -1,8 +1,8 @@
 // Portal Nacional (NFS-e): notas de serviço tomadas e prestadas. A busca roda na função do Supabase (supabase/functions/nacional).
-import { NACIONAL_URL } from './config.js?v=202701011755';
-import { cnpjValido } from './cnpj.js?v=202701011755';
-import * as pc from './pasta-pc.js?v=202701011755';
-import { resumir, relatorioHtml, gerarPdf, zipar } from './relatorio-nfse.js?v=202701011755';
+import { NACIONAL_URL } from './config.js?v=202701011810';
+import { cnpjValido } from './cnpj.js?v=202701011810';
+import * as pc from './pasta-pc.js?v=202701011810';
+import { resumir, relatorioHtml, gerarPdf, zipar } from './relatorio-nfse.js?v=202701011810';
 
 const SIT = {   // situação: [cor do selo, texto, cor da bolinha]
   importadas: ['ok', 'Com notas', 'g'], sem_movimento: ['sm', 'Sem movimento', 'z'], nao_consultada: ['na', 'Não consultada', 'z'],
@@ -318,10 +318,11 @@ export function criarTelaNacional(f) {
     if (d.pendentes && !d.reconectar) setTimeout(acompanhar, 4000);
   }
   // ---- Salvar neste computador (para quem não usa o Drive) ----
+  const $d = x => document.querySelector(x);   // o cartão também abre em janela, fora do painel
   let salvandoPc = null;   // { esc, comp, r, fim, faltam, erro }: continua valendo se a pessoa trocar de tela
   const naoFechar = ev => { ev.preventDefault(); ev.returnValue = ''; };
   function andamentoPc() {
-    const s = salvandoPc, cx = $('#cpc'); if (!s || !cx || s.esc !== cx.dataset.esc || s.fonte !== cx.dataset.fonte) return '';
+    const s = salvandoPc, cx = $d('#cpc'); if (!s || !cx || s.esc !== cx.dataset.esc || s.fonte !== cx.dataset.fonte) return '';
     const r = s.r, lista = l => l.slice(0, 8).join('') + (l.length > 8 ? `<div class="sub">e mais ${l.length - 8}</div>` : '');
     if (s.erro) return `<div class="msg err">${h(s.erro)}</div>`;
     if (!r) return '<div class="proxima">Preparando…</div>';
@@ -332,10 +333,10 @@ export function criarTelaNacional(f) {
       ${r.erros.length ? `<div>${lista(r.erros.map(x => `<div style="font-size:13px"><b>${h(x.nome)}</b>: ${h(x.motivo)}</div>`))}</div>` : ''}
       ${s.fim && s.faltam.length ? `<div><div class="sub">Ainda sem busca concluída neste mês (${s.faltam.length}):</div>${lista(s.faltam.map(x => `<div style="font-size:13px">${h(x)}</div>`))}</div>` : ''}`;
   }
-  const pintarPc = () => { if ($('#pcand')) $('#pcand').innerHTML = andamentoPc(); if ($('#pcsalvar')) $('#pcsalvar').disabled = !!salvandoPc && !salvandoPc.fim; if ($('#pcpasta')) $('#pcpasta').disabled = !!salvandoPc && !salvandoPc.fim; };
+  const pintarPc = () => { if ($d('#pcand')) $d('#pcand').innerHTML = andamentoPc(); if ($d('#pcsalvar')) $d('#pcsalvar').disabled = !!salvandoPc && !salvandoPc.fim; if ($d('#pcpasta')) $d('#pcpasta').disabled = !!salvandoPc && !salvandoPc.fim; };
   // fonte: 'portal' (Tomadas, Prestadas, Cancelamentos) ou 'sefaz' (Entrada, Saida)
   async function cartaoPc(exemplo, esc = u.esc, fonte = 'portal') {
-    const cx = $('#cpc'); if (!cx) return;
+    const cx = $d('#cpc'); if (!cx) return;
     cx.dataset.esc = esc; cx.dataset.fonte = fonte;
     const pasta = pc.suportado() ? await pc.lembrada(esc) : null;
     if (!cx.isConnected) return;
@@ -352,8 +353,8 @@ export function criarTelaNacional(f) {
       <div class="sub">Usa as pastas que já existem e cria só as que faltarem. Não substitui nada: arquivo com o mesmo nome e conteúdo diferente é salvo como "(2)".</div>
       ${pasta ? `<div><button type="button" class="btn p" id="pcsalvar">Baixar ${compNome(st.comp)} neste computador</button></div>` : ''}<div id="pcand" style="display:flex;flex-direction:column;gap:10px"></div>`;
     pintarPc();
-    $('#pcpasta').onclick = async () => { try { if (await pc.escolher(esc)) cartaoPc(exemplo, esc, fonte); } catch (e) { toast(e.message); } };
-    if (pasta) $('#pcsalvar').onclick = () => salvarNoPc(esc, pasta, fonte);
+    $d('#pcpasta').onclick = async () => { try { if (await pc.escolher(esc)) cartaoPc(exemplo, esc, fonte); } catch (e) { toast(e.message); } };
+    if (pasta) $d('#pcsalvar').onclick = () => salvarNoPc(esc, pasta, fonte);
   }
   async function doPortal(esc, mes) {
     const { empresas } = await chamar('painel', { escritorio: esc, competencia: mes });
@@ -384,7 +385,7 @@ export function criarTelaNacional(f) {
   }
   /** Cartão da tela da Sefaz: com Drive, mostra para onde vai; sem Drive, "Salvar neste computador". */
   async function destinoSefaz(esc, exemplo) {
-    const cx = $('#cdest'); if (!cx) return;
+    const cx = $d('#cdest'); if (!cx) return;
     let d = null;
     try { d = await chamar('drive', { escritorio: esc }); } catch (e) { console.warn(e.message); }
     if (!cx.isConnected) return;
