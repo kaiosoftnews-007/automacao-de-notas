@@ -1,8 +1,8 @@
 // Portal Nacional (NFS-e): notas de serviço tomadas e prestadas. A busca roda na função do Supabase (supabase/functions/nacional).
-import { NACIONAL_URL } from './config.js?v=202612300015';
-import { cnpjValido } from './cnpj.js?v=202612300015';
-import * as pc from './pasta-pc.js?v=202612300015';
-import { resumir, relatorioHtml, gerarPdf, zipar } from './relatorio-nfse.js?v=202612300015';
+import { NACIONAL_URL } from './config.js?v=202701011700';
+import { cnpjValido } from './cnpj.js?v=202701011700';
+import * as pc from './pasta-pc.js?v=202701011700';
+import { resumir, relatorioHtml, gerarPdf, zipar } from './relatorio-nfse.js?v=202701011700';
 
 const SIT = {   // situação: [cor do selo, texto, cor da bolinha]
   importadas: ['ok', 'Com notas', 'g'], sem_movimento: ['sm', 'Sem movimento', 'z'], nao_consultada: ['na', 'Não consultada', 'z'],
@@ -42,6 +42,9 @@ const real = c => (c / 100).toLocaleString('pt-BR', { style: 'currency', currenc
 const partes = r => [['ISS', r?.iss], ['INSS', r?.inss], ['IRRF', r?.irrf], ['PIS/COFINS/CSLL', r?.csll],
   ['Outros', (r?.total || 0) - (r?.iss || 0) - (r?.inss || 0) - (r?.irrf || 0) - (r?.csll || 0)]].filter(x => x[1] > 0).map(([k, v]) => `${k} ${real(v)}`).join(' · ');
 const data = d => new Date(d).toLocaleDateString('pt-BR', { timeZone: 'America/Sao_Paulo' });
+const quandoDia = d => new Date(d).toLocaleString('pt-BR', { timeZone: 'America/Sao_Paulo', day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }).replace(',', ' às');
+const diaMes = d => data(d).slice(0, 5);
+const novasDe = e => (e.novas_tomadas || 0) + (e.novas_prestadas || 0);
 const diasPara = d => Math.ceil((new Date(d) - Date.now()) / 86400000);
 const vence = d => { if (!d) return ''; const x = diasPara(d); return x <= 0 ? `venceu em ${data(d)}` : x <= 30 ? `vence em ${x} ${x === 1 ? 'dia' : 'dias'}` : `vence em ${data(d)}`; };
 const vencendo = d => !!d && diasPara(d) <= 30;
@@ -365,6 +368,23 @@ export function criarTelaNacional(f) {
     } catch (e) { s.erro = pc.motivo(e); }
     s.fim = true; removeEventListener('beforeunload', naoFechar); pintarPc();
   }
+  // ---- Entrou nota depois da primeira busca do mês fechado? ----
+  function cartaoNovidades(E, temA1) {
+    const A = E.filter(e => e.ativa && !ehCpf(e)), mes = compNome(st.comp), fechado = comp() < new Date().toLocaleDateString('en-CA', { timeZone: 'America/Sao_Paulo' }).slice(0, 7);
+    const feitas = A.filter(e => e.fechada_em), ultima = feitas.map(e => e.concluida_em).sort().at(-1), de2 = feitas.filter(e => new Date(e.concluida_em) > new Date(e.fechada_em));
+    const com = feitas.filter(e => novasDe(e) || e.canceladas_depois), total = com.reduce((t, e) => t + novasDe(e), 0), canc = com.reduce((t, e) => t + e.canceladas_depois, 0);
+    const andando = A.filter(e => e.pendente).length, problema = A.filter(e => !e.pendente && ['cnpj', 'sem_procuracao', 'certificado', 'erro'].includes(situacao(e, temA1))).length;
+    const linha = e => `<div><b>${h(e.nome)}</b>: ${[novasDe(e) ? `${[e.novas_tomadas && plural(e.novas_tomadas, 'tomada', 'tomadas'), e.novas_prestadas && plural(e.novas_prestadas, 'prestada', 'prestadas')].filter(Boolean).join(' e ')} · ${real(e.novas_valor)}` : '', e.canceladas_depois ? plural(e.canceladas_depois, 'nota cancelada', 'notas canceladas') : ''].filter(Boolean).join(' · ')}${e.novas_em ? ` <span class="sub">em ${diaMes(e.novas_em)}</span>` : ''}</div>`;
+    const corpo = !fechado ? `<div class="sub">${mes} ainda não acabou. O aviso vale para mês fechado: escolha a competência no topo.</div>`
+      : !feitas.length ? `<div class="sub">Ainda não houve busca depois do fim de ${mes}. A primeira serve de base; nas próximas, o painel mostra o que entrou de novo.</div>`
+      : `<div class="sub">${quandoDia(ultima)} · competência ${mes}</div>
+        ${com.length ? `<div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap"><span class="pill pe">${total ? 'Entrou nota nova' : 'Nota cancelada'}</span><b>${[total && plural(total, 'nota nova', 'notas novas'), canc && plural(canc, 'cancelada', 'canceladas')].filter(Boolean).join(' e ')} em ${plural(com.length, 'empresa', 'empresas')}</b></div>
+          <div style="font-size:14px;line-height:1.7;max-height:260px;overflow:auto">${com.map(linha).join('')}</div>`
+        : de2.length ? '<div><span class="pill ok">Nenhuma nota nova</span></div>' : '<div><span class="pill mu">Primeira busca do mês</span></div>'}
+        <div class="sub">${com.length || de2.length ? `Comparado com a primeira busca depois do fim do mês${feitas.length ? ` (${diaMes(feitas.map(e => e.fechada_em).sort()[0])})` : ''}.` : 'Serve de base. Na próxima busca, o painel mostra o que entrou de novo.'}</div>`;
+    return `<section class="card pad" id="cnov" style="display:flex;flex-direction:column;gap:12px"><h2>Resultado da última busca</h2>${corpo}
+      ${andando ? `<div class="sub">Busca em andamento em ${plural(andando, 'empresa', 'empresas')}.</div>` : ''}${fechado && problema ? `<div class="sub er-t">${plural(problema, 'empresa não foi conferida', 'empresas não foram conferidas')}: sem procuração, certificado, CNPJ ou erro. Veja na aba Notas.</div>` : ''}</section>`;
+  }
   const doCadastro = e => /^[A-Za-z]:[\\/]+(Meu Drive|My Drive)([\\/]|$)/i.test(e?.pasta || '') ? e.pasta : '';
 
   const painelDe = (escritorio, competencia) => () => chamar('painel', { escritorio, competencia });
@@ -413,11 +433,14 @@ export function criarTelaNacional(f) {
           <div style="display:flex;flex-direction:column;gap:24px"><form class="card pad" id="frot" style="display:flex;flex-direction:column;gap:14px"><h2>Busca automática</h2>
             <label class="chk"><input type="checkbox" name="diaria" ${p.diaria ? 'checked' : ''} ${algum ? '' : 'disabled'}>Buscar sozinho nas empresas habilitadas</label>
             <div class="g2"><label class="f">Frequência<select name="frequencia">${Object.entries(FREQ).map(([k, l]) => `<option value="${k}" ${k === p.frequencia ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
-              <label class="f" id="bdia"><span id="ldia"></span><select name="dia"></select></label></div>
-            <div class="g2"><label class="f">Horário (Brasília)<input type="time" name="horario" required value="${h(p.horario || '08:00')}"></label>
+              <label class="f">Horário (Brasília)<input type="time" name="horario" required value="${h(p.horario || '08:00')}"></label></div>
+            <div class="f" id="bdias">Dias do mês<div id="ldias" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"></div></div>
+            <div class="g2"><label class="f" id="bdia">Dia da semana<select name="dia">${DIAS_ISO.map((l, i) => `<option value="${i + 1}" ${p.frequencia === 'semanal' && i + 1 === p.dia_mes ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
               <label class="f">A partir de<input type="date" name="inicia" value="${h(p.inicia_em || '')}"></label></div>
+            ${p.diaria && p.proximas?.length ? `<div class="sub">Próximas buscas: ${p.proximas.map(quandoDia).join(' e ')}.</div>` : ''}
             <div class="sub">Cada busca traz tudo o que é novo no portal. Depois é só escolher a competência na aba Notas.</div>
             <div><button class="btn p" ${algum ? '' : 'disabled title="Cadastre o certificado primeiro"'}>Salvar rotina</button></div></form>
+          ${cartaoNovidades(E, p.tem_a1)}
           ${drv?.conectado ? '' : '<section class="card pad" id="cpc" style="display:flex;flex-direction:column;gap:14px"></section>'}${cartaoDrive(drv)}</div>
         </div>
         <section class="card tbl-wrap"><div class="pad" style="padding-bottom:8px"><h2>Empresas com certificado próprio</h2></div>${proprias.length ? `<table class="tbl"><thead><tr><th>Cód.</th><th>Empresa</th><th>CNPJ</th><th>Certificado</th><th data-nosort></th></tr></thead><tbody>
@@ -428,12 +451,16 @@ export function criarTelaNacional(f) {
       ligarDrive(drv, E.find(e => e.ativa) || E[0], vez);
       cartaoPc(E.find(e => e.ativa) || E[0]);
       const fr = $('#frot');
-      const dias = v => {
-        const k = fr.frequencia.value; $('#bdia').hidden = k === 'diaria'; $('#ldia').textContent = k === 'semanal' ? 'Dia da semana' : 'Dia do mês';
-        fr.dia.innerHTML = (k === 'semanal' ? DIAS_ISO : [...Array(31)].map((_, i) => `Dia ${i + 1}`)).map((l, i) => `<option value="${i + 1}" ${i + 1 === v ? 'selected' : ''}>${l}</option>`).join('');
+      let dias = p.frequencia === 'mensal' ? [...(p.dias_mes || [p.dia_mes])] : [1];
+      const pintarDias = () => {
+        $('#bdias').hidden = fr.frequencia.value !== 'mensal'; $('#bdia').hidden = fr.frequencia.value !== 'semanal';
+        $('#ldias').innerHTML = dias.map(d => `<button type="button" class="chip on" data-tira="${d}" ${dias.length > 1 ? `title="Tirar o dia ${d}" aria-label="Tirar o dia ${d}"` : 'disabled'}>Dia ${d}${dias.length > 1 ? ' ×' : ''}</button>`).join('')
+          + (dias.length < 10 ? `<select id="maisdia" aria-label="Adicionar dia" style="width:auto"><option value="">+ Adicionar dia</option>${[...Array(31)].map((_, i) => i + 1).filter(d => !dias.includes(d)).map(d => `<option value="${d}">Dia ${d}</option>`).join('')}</select>` : '');
+        $$('[data-tira]').forEach(b => b.onclick = () => { dias = dias.filter(d => d !== +b.dataset.tira); pintarDias(); });
+        if ($('#maisdia')) $('#maisdia').onchange = ev => { dias = [...dias, +ev.target.value].sort((a, b) => a - b); pintarDias(); };
       };
-      dias(p.dia_mes); fr.frequencia.onchange = () => dias(1);
-      fr.onsubmit = ev => { ev.preventDefault(); agir(fr.querySelector('.btn.p'), 'configurar', { diaria: fr.diaria.checked, frequencia: fr.frequencia.value, dia_mes: +fr.dia.value, horario: fr.horario.value.slice(0, 5), inicia_em: fr.inicia.value || null }, 'Rotina salva.'); };
+      pintarDias(); fr.frequencia.onchange = pintarDias;
+      fr.onsubmit = ev => { ev.preventDefault(); const k = fr.frequencia.value; agir(fr.querySelector('.btn.p'), 'configurar', { diaria: fr.diaria.checked, frequencia: k, dias_mes: k === 'mensal' ? dias : k === 'semanal' ? [+fr.dia.value] : [1], horario: fr.horario.value.slice(0, 5), inicia_em: fr.inicia.value || null }, 'Rotina salva.'); };
       $('#a1').onclick = trocarCertificado;
       if ($('#a1x')) $('#a1x').onclick = async ev => { const bt = ev.currentTarget; if (await confirmar('Remover o certificado?', 'As empresas por procuração param de ser buscadas. As notas já baixadas continuam no painel.', 'Remover')) agir(bt, 'configurar', { remover: true }, 'Certificado removido.'); };
       $('#todas').onclick = ev => agir(ev.currentTarget, 'empresa', { todas: true }, r => `${plural(r.novos, 'empresa habilitada', 'empresas habilitadas')}.`);
@@ -478,7 +505,7 @@ export function criarTelaNacional(f) {
           return `<tr data-linha="${e.id}" class="${s === 'erro' || s === 'cnpj' ? 'lin-er' : ''}"><td class="chk-col"><input type="checkbox" data-sel="${e.id}" aria-label="Selecionar ${h(e.nome)}" ${podeBuscar(e) ? '' : 'disabled'} ${u.sel.has(e.id) ? 'checked' : ''}></td><td>${h(e.codigo || '—')}</td>
           <td class="nome" data-ord="${h(e.nome)}"><b>${h(e.nome)}</b><div class="info sub">${ehCpf(e) ? 'CPF ' : ''}${h(e.cnpj || 'Sem CNPJ')}</div></td>
           <td data-ord="${e.ativa ? e.acesso : ''}">${!e.ativa || s === 'cpf' ? '—' : `<button type="button" class="acesso" data-acesso="${e.id}" title="Clique para mudar o acesso">${e.acesso === 'proprio' ? `<span class="pill ${e.tem_a1 ? 'mu' : 'pe'}">Certificado próprio</span><div class="info ${e.tem_a1 && vencendo(e.a1_validade) ? 'er-t' : 'sub'}">${e.tem_a1 ? vence(e.a1_validade) : 'falta cadastrar'}</div>` : '<span class="pill cont">Procuração</span><div class="info sub">pelo A1 do escritório</div>'}</button>`}</td>
-          <td data-ord="${SIT[s][1]}">${s === 'cpf' ? '<span title="Cadastro com CPF: não importa do Portal Nacional">—</span>' : `<span class="pill ${SIT[s][0]}">${SIT[s][1]}</span>`}${d ? `<div class="info sub" title="${h(d)}">${h(d)}</div>` : e.concluida_em ? `<div class="info sub">${quando(e.concluida_em)}</div>` : ''}</td>
+          <td data-ord="${SIT[s][1]}">${s === 'cpf' ? '<span title="Cadastro com CPF: não importa do Portal Nacional">—</span>' : `<span class="pill ${SIT[s][0]}">${SIT[s][1]}</span>${novasDe(e) ? ` <span class="pill pe" title="Entrou depois da primeira busca do mês fechado">${plural(novasDe(e), 'nova', 'novas')} em ${diaMes(e.novas_em)}</span>` : ''}${e.canceladas_depois ? ` <span class="pill pe" title="Cancelada depois da primeira busca do mês fechado">${plural(e.canceladas_depois, 'cancelada', 'canceladas')} depois</span>` : ''}`}${d ? `<div class="info sub" title="${h(d)}">${h(d)}</div>` : e.concluida_em ? `<div class="info sub">${quando(e.concluida_em)}</div>` : ''}</td>
           <td class="c" data-ord="${e.tomadas}">${cel(e, 'tomadas')}</td><td class="c" data-ord="${e.prestadas}">${cel(e, 'prestadas')}</td>
           <td class="c" data-ord="${cancDe(e)}">${celCanc(e)}</td><td class="dir" data-ord="${e.ret_total}">${celRet(e)}</td>
           <td><div class="acts">${s === 'cpf' ? '' : s === 'cnpj' ? `<a class="btn s p" style="display:inline-flex;align-items:center;text-decoration:none" href="#/empresa/${e.id}">Corrigir cadastro</a>` : !e.ativa ? `<button type="button" class="btn s" data-liga="${e.id}" ${e.apta ? '' : 'disabled'}>Habilitar</button>`

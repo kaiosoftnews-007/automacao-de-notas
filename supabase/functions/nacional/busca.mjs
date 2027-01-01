@@ -18,9 +18,13 @@ const notaEmAnalise = `(not ${notaCancelada} and coalesce((select ${codigoAnalis
 // Tem certificado para usar? O da empresa ou o do escritório, conforme o tipo de acesso.
 const temCertificado = `case when n.acesso = 'proprio' then n.a1_cifrado is not null
   else exists (select 1 from nacional.acesso x where x.office_id = n.office_id and x.a1_cifrado is not null) end`;
+const MESES = ['jan', 'fev', 'mar', 'abr', 'mai', 'jun', 'jul', 'ago', 'set', 'out', 'nov', 'dez'];
 const INTERVALOS_REDE = [2, 5, 15, 30, 60];
 export function criarNfse({ q, tx, exigir, cifrar, decifrar, moduloLiberado, montarZip, zipResposta, pastaEmpresa, mmaaaa, aoTerminar, consultar = consultarAdn }) {
-  const conf = async (office) => (await q("select a1_cifrado is not null as tem_a1, a1_validade, diaria, frequencia, dia_mes, inicia_em::text as inicia_em, to_char(hora_rotina, 'HH24:MI') as horario from nacional.acesso where office_id = $1", [office])).rows[0];
+  const conf = async (office) => (await q(`select a1_cifrado is not null as tem_a1, a1_validade, diaria, frequencia, dia_mes, dias_mes, inicia_em::text as inicia_em, to_char(hora_rotina, 'HH24:MI') as horario,
+    case when diaria then array(select p from (select nacional.proxima_agenda_dias(hora_rotina, now(), frequencia, dias_mes, inicia_em) as p) a
+      union select nacional.proxima_agenda_dias(hora_rotina, nacional.proxima_agenda_dias(hora_rotina, now(), frequencia, dias_mes, inicia_em), frequencia, dias_mes, inicia_em) order by 1) end as proximas
+    from nacional.acesso where office_id = $1`, [office])).rows[0];
   const competencia = (d) => {
     exigir(COMP.test(d.competencia ?? ''), 'Competência inválida.');
     return d.competencia;
@@ -52,7 +56,9 @@ export function criarNfse({ q, tx, exigir, cifrar, decifrar, moduloLiberado, mon
       q(`select c.id, c.razao_social as nome, c.codigo as codigo, c.cnpj, c.pasta,
         coalesce(n.ativa, false) as ativa, coalesce(n.acesso, 'procuracao') as acesso, n.a1_cifrado is not null as tem_a1, n.a1_validade, n.status, n.mensagem, n.ultima_busca,
         coalesce(n.proxima_busca is not null and n.status in ('na_fila', 'sincronizando'), false) as pendente,
-        s.concluida_em,
+        s.concluida_em, s.fechada_em,
+        coalesce(t.novas_tomadas, 0) as novas_tomadas, coalesce(t.novas_prestadas, 0) as novas_prestadas, coalesce(t.novas_valor, 0)::float8 as novas_valor,
+        coalesce(t.canceladas_depois, 0) as canceladas_depois, t.novas_em,
         coalesce(t.servicos, 0) as servicos, coalesce(t.tomadas, 0) as tomadas, coalesce(t.prestadas, 0) as prestadas,
         coalesce(t.tomadas_canceladas, 0) as tomadas_canceladas,
         coalesce(t.prestadas_canceladas, 0) as prestadas_canceladas,
@@ -80,9 +86,16 @@ export function criarNfse({ q, tx, exigir, cifrar, decifrar, moduloLiberado, mon
             sum(ret_iss) filter (where not cancelada) as ret_iss,
             sum(ret_inss) filter (where not cancelada) as ret_inss,
             sum(ret_irrf) filter (where not cancelada) as ret_irrf,
-            sum(ret_csll) filter (where not cancelada) as ret_csll
+            sum(ret_csll) filter (where not cancelada) as ret_csll,
+            -- Novidade: entrou (ou foi cancelada) depois da primeira busca feita com o mês já fechado.
+            count(*) filter (where nova and tomada)::int as novas_tomadas, count(*) filter (where nova and prestada)::int as novas_prestadas,
+            sum(valor) filter (where nova and (tomada or prestada)) as novas_valor,
+            count(*) filter (where not nova and cancelada_em > s.fechada_em and (tomada or prestada))::int as canceladas_depois,
+            greatest(max(entrou_em) filter (where nova), max(cancelada_em) filter (where cancelada_em > s.fechada_em)) as novas_em
           from (
-            select x.tomada, x.prestada, ${notaCancelada} as cancelada, ${notaEmAnalise} as em_analise,
+            select x.tomada, x.prestada, x.entrou_em, coalesce(x.entrou_em > s.fechada_em, false) as nova, (x.resumo->>'valor')::numeric as valor,
+              case when s.fechada_em is not null then (select min(ev.entrou_em) from nacional.documentos ev where ${cancelamentoDaNota}) end as cancelada_em,
+              ${notaCancelada} as cancelada, ${notaEmAnalise} as em_analise,
               coalesce((x.retencoes->>'total')::bigint, 0) as ret_total, coalesce((x.retencoes->>'iss')::bigint, 0) as ret_iss,
               coalesce((x.retencoes->>'inss')::bigint, 0) as ret_inss, coalesce((x.retencoes->>'irrf')::bigint, 0) as ret_irrf,
               coalesce((x.retencoes->>'csll')::bigint, 0) as ret_csll
@@ -93,7 +106,7 @@ export function criarNfse({ q, tx, exigir, cifrar, decifrar, moduloLiberado, mon
         where c.escritorio_id = $1 and c.ativa order by c.razao_social`, [office, comp]),
     ]);
     await completarValidade(office, config);
-    return { tem_a1: Boolean(config?.tem_a1), a1_validade: config?.a1_validade ?? null, diaria: Boolean(config?.diaria), frequencia: config?.frequencia ?? 'mensal', dia_mes: config?.dia_mes ?? 1, inicia_em: config?.inicia_em ?? null, horario: config?.horario ?? null, empresas: empresas.rows.map((e) => ({ ...e, apta: temCnpjAdn(e.cnpj) })) };
+    return { tem_a1: Boolean(config?.tem_a1), a1_validade: config?.a1_validade ?? null, diaria: Boolean(config?.diaria), frequencia: config?.frequencia ?? 'mensal', dia_mes: config?.dia_mes ?? 1, dias_mes: config?.dias_mes ?? [1], proximas: config?.proximas ?? [], inicia_em: config?.inicia_em ?? null, horario: config?.horario ?? null, empresas: empresas.rows.map((e) => ({ ...e, apta: temCnpjAdn(e.cnpj) })) };
   }
 
   async function configurar(office, d) {
@@ -101,25 +114,26 @@ export function criarNfse({ q, tx, exigir, cifrar, decifrar, moduloLiberado, mon
     exigir(d.horario === undefined || typeof d.horario === 'string' && /^([01]\d|2[0-3]):[0-5]\d$/.test(d.horario), 'Horário da rotina inválido.');
     exigir(d.frequencia === undefined || ['mensal','semanal','diaria'].includes(d.frequencia), 'Frequência inválida.');
     exigir(d.dia_mes === undefined || Number.isInteger(d.dia_mes) && d.dia_mes >= 1 && d.dia_mes <= 31, 'Dia inválido.');
+    exigir(d.dias_mes === undefined || Array.isArray(d.dias_mes) && d.dias_mes.length >= 1 && d.dias_mes.length <= 10 && d.dias_mes.every((x) => Number.isInteger(x) && x >= 1 && x <= 31), 'Dias do mês inválidos.');
     exigir(d.inicia_em === undefined || d.inicia_em === null || /^20\d\d-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/.test(d.inicia_em), 'Data inicial inválida.');
     const novo = d.pfx === undefined ? null : lerA1(d);
     const cifra = novo?.cifra ?? null;
     const remover = d.remover === true;
     await tx(async (c) => {
       await c.query('insert into nacional.acesso (office_id) values ($1) on conflict do nothing', [office]);
-      const { rows: [atual] } = await c.query("select a1_cifrado is not null as tem_a1, diaria, frequencia, dia_mes, inicia_em::text as inicia_em, to_char(hora_rotina, 'HH24:MI') as horario from nacional.acesso where office_id = $1 for update", [office]);
+      const { rows: [atual] } = await c.query("select a1_cifrado is not null as tem_a1, diaria, frequencia, dia_mes, dias_mes, inicia_em::text as inicia_em, to_char(hora_rotina, 'HH24:MI') as horario from nacional.acesso where office_id = $1 for update", [office]);
       const { rows: proprios } = await c.query("select 1 from nacional.empresas where office_id = $1 and ativa and acesso = 'proprio' and a1_cifrado is not null limit 1", [office]);
       const diaria = (d.diaria ?? atual.diaria) && !(remover && !proprios.length);
       const horario = d.horario ?? atual.horario ?? '08:00';
       const frequencia = d.frequencia ?? atual.frequencia;
-      const dia = d.dia_mes ?? atual.dia_mes;
+      const dias = [...new Set(d.dias_mes ?? (d.dia_mes === undefined ? atual.dias_mes : [d.dia_mes]))].sort((a, b) => a - b);
       const inicio = d.inicia_em === undefined ? atual.inicia_em : d.inicia_em;
       exigir(!diaria || cifra || atual.tem_a1 || proprios.length, 'Cadastre um certificado A1 antes de ativar a rotina.');
       await c.query(`update nacional.acesso
-        set a1_cifrado = case when $4 then null else coalesce($2, a1_cifrado) end, diaria = $3, hora_rotina = $5::time, frequencia = $6, dia_mes = $7, inicia_em = $8::date,
+        set a1_cifrado = case when $4 then null else coalesce($2, a1_cifrado) end, diaria = $3, hora_rotina = $5::time, frequencia = $6, dias_mes = $7::int[], dia_mes = ($7::int[])[1], inicia_em = $8::date,
           a1_validade = case when $4 then null when $2::text is null then a1_validade else $9::timestamptz end,
           a1_aviso = case when $4 or $2::text is not null then 0 else a1_aviso end
-        where office_id = $1`, [office, cifra, diaria, remover, horario, frequencia, dia, inicio, novo?.validade ?? null]);
+        where office_id = $1`, [office, cifra, diaria, remover, horario, frequencia, dias, inicio, novo?.validade ?? null]);
       if (remover) {
         await c.query(`update nacional.empresas set proxima_busca = null, status = 'certificado', mensagem = 'Certificado do escritório removido.'
           where office_id = $1 and acesso = 'procuracao'`, [office]);
@@ -137,10 +151,10 @@ export function criarNfse({ q, tx, exigir, cifrar, decifrar, moduloLiberado, mon
           set consultar_apos = null, proxima_busca = null, status = 'nao_consultada', mensagem = null
           where office_id = $1 and status = 'certificado' and acesso = 'procuracao'`, [office]);
       }
-      if (diaria && (!atual.diaria || horario !== atual.horario || frequencia !== atual.frequencia || dia !== atual.dia_mes || inicio !== atual.inicia_em || cifra)) {
+      if (diaria && (!atual.diaria || horario !== atual.horario || frequencia !== atual.frequencia || dias.join() !== atual.dias_mes.join() || inicio !== atual.inicia_em || cifra)) {
         await c.query(`update nacional.empresas
-          set proxima_busca = greatest(nacional.proxima_agenda($2::time, now(), $3, $4, $5::date), consultar_apos)
-          where office_id = $1 and ativa and status not in ('na_fila', 'sincronizando')`, [office, horario, frequencia, dia, inicio]);
+          set proxima_busca = greatest(nacional.proxima_agenda_dias($2::time, now(), $3, $4::int[], $5::date), consultar_apos)
+          where office_id = $1 and ativa and status not in ('na_fila', 'sincronizando')`, [office, horario, frequencia, dias, inicio]);
       }
     });
     return { ok: true };
@@ -150,7 +164,7 @@ export function criarNfse({ q, tx, exigir, cifrar, decifrar, moduloLiberado, mon
     if (d.todas === true) {
       const r = await q(`insert into nacional.empresas as n (office_id, company_id, cnpj, ativa, proxima_busca)
         select c.escritorio_id, c.id, ${cnpjSql}, true,
-          case when a.diaria then nacional.proxima_agenda(a.hora_rotina, now(), a.frequencia, a.dia_mes, a.inicia_em) end
+          case when a.diaria then nacional.proxima_agenda_dias(a.hora_rotina, now(), a.frequencia, a.dias_mes, a.inicia_em) end
         from public.empresas c left join nacional.acesso a on a.office_id = c.escritorio_id
         where c.escritorio_id = $1 and c.ativa and ${cnpjSql} ~ '^[0-9A-Z]{12}[0-9]{2}$'
         on conflict (company_id) do update set ativa = true, proxima_busca = coalesce(n.proxima_busca, excluded.proxima_busca)
@@ -161,7 +175,7 @@ export function criarNfse({ q, tx, exigir, cifrar, decifrar, moduloLiberado, mon
     const e = (await q('select cnpj from public.empresas where escritorio_id = $1 and id = $2 and ativa', [office, d.empresa])).rows[0];
     exigir(e && (!d.ativa || temCnpjAdn(e.cnpj)), 'A empresa precisa ter um CNPJ cadastrado.');
     const r = await q(`insert into nacional.empresas as n (office_id, company_id, cnpj, ativa, proxima_busca)
-      values ($1, $2, $3, $4, case when $4 then (select nacional.proxima_agenda(hora_rotina, now(), frequencia, dia_mes, inicia_em)
+      values ($1, $2, $3, $4, case when $4 then (select nacional.proxima_agenda_dias(hora_rotina, now(), frequencia, dias_mes, inicia_em)
         from nacional.acesso where office_id = $1 and diaria) end)
       on conflict (company_id) do update set cnpj = excluded.cnpj, ativa = excluded.ativa,
         ultimo_nsu = case when n.cnpj = excluded.cnpj then n.ultimo_nsu else 0 end,
@@ -242,6 +256,29 @@ export function criarNfse({ q, tx, exigir, cifrar, decifrar, moduloLiberado, mon
     return candidatas.length;
   }
 
+  /** Alerta quando entra (ou é cancelada) nota de um mês que já tinha sido buscado depois de fechado. Um por empresa e mês. */
+  async function avisarNovidades(c, id, cnpj, office) {
+    const { rows } = await c.query(`select x.competence, x.tomada, x.prestada, x.resumo, x.entrou_em > s.desde as nova
+      from (select *, greatest(fechada_em, avisado_em) as desde from nacional.consultas where company_id = $1 and cnpj = $2 and fechada_em is not null) s
+      join nacional.documentos x on x.company_id = s.company_id and x.cnpj = s.cnpj and x.competence = s.competence and not x.evento and (x.tomada or x.prestada)
+      where x.entrou_em > s.desde
+        or (select min(ev.entrou_em) from nacional.documentos ev where ${cancelamentoDaNota}) > s.desde
+      order by x.competence, x.nsu`, [id, cnpj]);
+    const reais = (v) => `R$ ${(v / 100).toLocaleString('pt-BR', { minimumFractionDigits: 2 })}`, nomeMes = (m) => `${MESES[+m.slice(5) - 1]}/${m.slice(0, 4)}`;
+    const qtd = (n, um, varios) => n ? `${n} ${n === 1 ? um : varios}` : '';
+    for (const mes of new Set(rows.map((x) => x.competence))) {
+      const doMes = rows.filter((x) => x.competence === mes), novas = doMes.filter((x) => x.nova), cancel = doMes.filter((x) => !x.nova);
+      const avisar = (titulo, detalhe) => c.query(`insert into public.alertas (escritorio_id, empresa_id, tipo, titulo, detalhe, acao, competencia) values ($1, $2, 'mudanca', $3, $4, 'ver_notas', $5)`, [office, id, titulo, detalhe, mes]);
+      if (novas.length) {
+        await avisar(`Entrou nota nova de ${nomeMes(mes)} depois da primeira busca`, `${[qtd(novas.filter((x) => x.tomada).length, 'tomada', 'tomadas'), qtd(novas.filter((x) => x.prestada).length, 'prestada', 'prestadas')].filter(Boolean).join(' e ')}, ${reais(novas.reduce((t, x) => t + (x.resumo?.valor ?? 0), 0))}. Confira a apuração e baixe as notas de novo.`);
+      }
+      if (cancel.length) {
+        await avisar(`Nota de ${nomeMes(mes)} cancelada depois da primeira busca`, `${cancel.slice(0, 5).map((x) => `${x.prestada ? 'prestada' : 'tomada'} nº ${x.resumo?.numero ?? '?'}, ${reais(x.resumo?.valor ?? 0)}`).join('; ')}${cancel.length > 5 ? ` e mais ${cancel.length - 5}` : ''}. Confira a apuração.`);
+      }
+    }
+    await c.query('update nacional.consultas set avisado_em = now() where company_id = $1 and cnpj = $2 and fechada_em is not null', [id, cnpj]);
+  }
+
   async function executarLote(candidatas, conexoes) {
     for (const { company_id: id, office_id: office } of candidatas) {
       if (!(await moduloLiberado(office))) {
@@ -249,7 +286,7 @@ export function criarNfse({ q, tx, exigir, cifrar, decifrar, moduloLiberado, mon
         continue;
       }
       await tx(async (c) => {
-        const { rows: [e] } = await c.query(`select n.*, case when n.acesso = 'proprio' then n.a1_cifrado else a.a1_cifrado end as cifra, coalesce(a.diaria, false) as diaria, a.hora_rotina, a.frequencia, a.dia_mes, a.inicia_em
+        const { rows: [e] } = await c.query(`select n.*, case when n.acesso = 'proprio' then n.a1_cifrado else a.a1_cifrado end as cifra, coalesce(a.diaria, false) as diaria, a.hora_rotina, a.frequencia, a.dias_mes, a.inicia_em
           from nacional.empresas n join public.empresas c on c.id = n.company_id and c.escritorio_id = n.office_id
           left join nacional.acesso a on a.office_id = n.office_id
           where n.company_id = $1 and n.office_id = $2 and n.ativa and c.ativa and n.cnpj = ${cnpjSql}
@@ -297,13 +334,15 @@ export function criarNfse({ q, tx, exigir, cifrar, decifrar, moduloLiberado, mon
             doc.retencoes ? JSON.stringify(doc.retencoes) : null, doc.resumo ? JSON.stringify(doc.resumo) : null]);
         }
         if (!documentos.length) {
-          await c.query(`insert into nacional.consultas (company_id, cnpj, competence, concluida_em)
-            select $1, $2, meses.competence, now()
+          await c.query(`insert into nacional.consultas (company_id, cnpj, competence, concluida_em, fechada_em)
+            select $1, $2, meses.competence, now(), case when meses.competence < to_char(${mesBrasil}, 'YYYY-MM') then now() end
             from (select distinct competence from unnest(array[
               $3::text, to_char(${mesBrasil}, 'YYYY-MM'), to_char(${mesBrasil} - interval '1 month', 'YYYY-MM')
             ]) as m(competence)
               where competence <= to_char(${mesBrasil}, 'YYYY-MM')) meses
-            on conflict (company_id, cnpj, competence) do update set concluida_em = excluded.concluida_em`, [id, e.cnpj, e.competencia_busca]);
+            on conflict (company_id, cnpj, competence) do update set concluida_em = excluded.concluida_em,
+              fechada_em = coalesce(nacional.consultas.fechada_em, excluded.fechada_em)`, [id, e.cnpj, e.competencia_busca]);
+          await avisarNovidades(c, id, e.cnpj, office);
           // Drive: manda o mês anterior e o mês pedido na busca (o mês atual ainda está incompleto).
           const { rows: [m] } = await c.query(`select to_char(${mesBrasil}, 'YYYY-MM') as atual, to_char(${mesBrasil} - interval '1 month', 'YYYY-MM') as anterior`);
           await aoTerminar(c, id, office, [...new Set([m.anterior, e.competencia_busca])].filter((x) => x && x < m.atual));
@@ -315,8 +354,8 @@ export function criarNfse({ q, tx, exigir, cifrar, decifrar, moduloLiberado, mon
             from nacional.documentos where company_id = $1 and erro_leitura is not null),
           competencia_busca = case when $3 then competencia_busca end,
           consultar_apos = case when not $3 then now() + interval '1 hour' end,
-          proxima_busca = case when $3 then now() + interval '2 seconds' when $4 then nacional.proxima_agenda($5::time, now(), $6, $7, $8::date) end
-          where company_id = $1`, [id, cursor.toString(), Boolean(documentos.length), e.diaria, e.hora_rotina, e.frequencia, e.dia_mes, e.inicia_em]);
+          proxima_busca = case when $3 then now() + interval '2 seconds' when $4 then nacional.proxima_agenda_dias($5::time, now(), $6, $7::int[], $8::date) end
+          where company_id = $1`, [id, cursor.toString(), Boolean(documentos.length), e.diaria, e.hora_rotina, e.frequencia, e.dias_mes, e.inicia_em]);
       });
     }
   }

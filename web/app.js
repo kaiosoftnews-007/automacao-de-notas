@@ -1,7 +1,7 @@
-import { cnpjValido } from './cnpj.js?v=202612300015';
+import { cnpjValido } from './cnpj.js?v=202701011700';
 import { createClient } from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.49.4/+esm';
-import { SUPABASE_URL, SUPABASE_KEY } from './config.js?v=202612300015';
-import { criarTelaNacional } from './nacional.js?v=202612300015';
+import { SUPABASE_URL, SUPABASE_KEY } from './config.js?v=202701011700';
+import { criarTelaNacional } from './nacional.js?v=202701011700';
 
 const sb = createClient(SUPABASE_URL, SUPABASE_KEY);
 // Toda gravação feita pelo painel joga fora os dados guardados (guardado()), para a tela seguinte vir atualizada.
@@ -438,12 +438,13 @@ function ligarAlertas(depois) {
   $$('[data-acao]').forEach(bt => bt.onclick = async () => {
     if (bt.dataset.acao === 'atualizar_senha') return go('#/acesso?esc=' + bt.dataset.esc + '&cont=padrao');
     if (['certificado_a1', 'google_drive'].includes(bt.dataset.acao)) return go('#/importacao?fonte=portal&esc=' + bt.dataset.esc + '&aba=config');
+    if (bt.dataset.acao === 'ver_notas') { if (bt.dataset.comp) st.comp = bt.dataset.comp + '-01'; return go('#/importacao?fonte=portal&esc=' + bt.dataset.esc); }
     await pedirExecucao(bt.dataset.esc);
     await q(sb.from('alertas').update({ resolvido_em: new Date().toISOString(), resolvido_por: st.session.user.id }).eq('id', bt.dataset.id));
     carregarMenu(true); depois();
   });
 }
-const ACAO_ALERTA = { atualizar_senha: 'Atualizar senha', tentar_de_novo: 'Tentar de novo', baixar_novas: 'Baixar as novas', certificado_a1: 'Ver certificado', google_drive: 'Conectar de novo' };
+const ACAO_ALERTA = { atualizar_senha: 'Atualizar senha', tentar_de_novo: 'Tentar de novo', baixar_novas: 'Baixar as novas', certificado_a1: 'Ver certificado', google_drive: 'Conectar de novo', ver_notas: 'Ver notas' };
 
 // ---------- ordenar tabelas clicando no título da coluna ----------
 // Vale para toda tabela do painel (menos as agrupadas, como a Visão de entregas). Clicar de novo inverte.
@@ -803,7 +804,7 @@ async function telaPainel() {
         <h2>O que precisa de você</h2>
         ${alertas.length ? alertas.map(a => `<div style="display:flex;gap:10px;align-items:flex-start"><span class="pill ${TIPO[a.tipo][0]}">${TIPO[a.tipo][1]}</span>
           <div style="font-size:14px;min-width:0"><b>${h(a.escritorios?.nome || '')}</b> · ${h(a.titulo)}<div class="d">${h([a.empresas?.razao_social, a.detalhe].filter(Boolean).join(' · '))}</div>
-          <div class="acts" style="justify-content:flex-start;margin-top:6px">${a.acao && ACAO_ALERTA[a.acao] ? `<button type="button" class="btn s p" data-acao="${a.acao}" data-esc="${a.escritorio_id}" data-id="${a.id}">${ACAO_ALERTA[a.acao]}</button>` : ''}<button type="button" class="btn s" data-resolver="${a.id}">Resolvido</button></div></div></div>`).join('') : '<div class="sub">Nada pendente. Nenhum alerta aberto.</div>'}
+          <div class="acts" style="justify-content:flex-start;margin-top:6px">${a.acao && ACAO_ALERTA[a.acao] ? `<button type="button" class="btn s p" data-acao="${a.acao}" data-comp="${h(a.competencia || '')}" data-esc="${a.escritorio_id}" data-id="${a.id}">${ACAO_ALERTA[a.acao]}</button>` : ''}<button type="button" class="btn s" data-resolver="${a.id}">Resolvido</button></div></div></div>`).join('') : '<div class="sub">Nada pendente. Nenhum alerta aberto.</div>'}
         <a href="#/alertas" style="font-size:14px;font-weight:600">Ver todos os alertas</a>
       </div>
     </section>`);
@@ -1507,7 +1508,7 @@ async function telaAlertas(f = { aba: 'abertos', tipo: '', esc: '' }) {
         <div><div class="t">${h(a.titulo)}</div><div class="d">${h([a.escritorios?.nome, a.empresas?.razao_social].filter(Boolean).join(' · '))}${a.detalhe ? ' · ' + h(a.detalhe) : ''}</div></div>
         <div class="d">${quando(a.criado_em)}${a.resolvido_em ? '<br>resolvido ' + quando(a.resolvido_em) : ''}</div>
         <div style="display:flex;gap:8px;justify-content:flex-end">
-          ${!a.resolvido_em && a.acao && ACAO[a.acao] ? `<button type="button" class="btn s p" data-acao="${a.acao}" data-esc="${a.escritorio_id}" data-id="${a.id}">${ACAO[a.acao]}</button>` : ''}
+          ${!a.resolvido_em && a.acao && ACAO[a.acao] ? `<button type="button" class="btn s p" data-acao="${a.acao}" data-comp="${h(a.competencia || '')}" data-esc="${a.escritorio_id}" data-id="${a.id}">${ACAO[a.acao]}</button>` : ''}
           ${!a.resolvido_em ? `<button type="button" class="btn s" data-resolver="${a.id}">Resolvido</button>` : ''}
         </div></div>`).join('') : '<div class="empty">Nenhum alerta aqui.</div>'}</section>`);
   const rec = (mud = {}) => telaAlertas({ aba: f.aba, tipo: $('#ftipo').value, esc: $('#fesc')?.value || '', ...mud });

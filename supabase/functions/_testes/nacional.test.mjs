@@ -44,16 +44,18 @@ test('certificado, fila, notas, cancelamento, ZIP e permissões', { skip: !DB &&
   await q(readFileSync(new URL('../../migrations/0041_portal_nacional_certificado_proprio.sql', import.meta.url), 'utf8'));
   await q(readFileSync(new URL('../../migrations/0042_portal_nacional_relatorio.sql', import.meta.url), 'utf8'));
   await q(readFileSync(new URL('../../migrations/0043_portal_nacional_drive.sql', import.meta.url), 'utf8'));
+  await q(readFileSync(new URL('../../migrations/0047_portal_nacional_dias_e_novas.sql', import.meta.url), 'utf8'));
   await q(`insert into escritorios values ('${ESC}','Um',true),('${OUTRO}','Dois',true)`);
   await q(`insert into perfis values ('${ADMIN}','admin',null),('${COMUM}','escritorio','${OUTRO}')`);
   await q(`insert into empresas values ('${E1}','${ESC}','101','ALFA LTDA','11.111.111/0001-11',true),('${E2}','${ESC}','102','BETA LTDA','22.222.222/0001-22',true)`);
+  let novidade = [];   // o que aparece no portal depois do último NSU
   const lote = [nota(1, chave(1), '99999999000199', CNPJ, '<valores><vServPrest><vServ>1000.00</vServ></vServPrest><trib><tribFed><vRetIRRF>15.00</vRetIRRF></tribFed></trib></valores>'), nota(2, chave(2), CNPJ, '99999999000199'), cancel(3, chave(2)), { NSU: 4, TipoDocumento: 'CNC', ChaveAcesso: null, ArquivoXml: null }];
   const pedidos = [];
   const g = driveFalso(); let fundo = [], continuou = 0;
   const atender = criarAtendimento({ q, tx, chaves: async () => ({ cofre: 'x'.repeat(32), fila: 'segredo' }), origens: ['https://painel.teste'],
     usuarioDoToken: async (k) => ({ admin: ADMIN, comum: COMUM })[k] ?? null,
     emSegundoPlano: (p) => { fundo.push(p); }, continuar: async () => { continuou++; }, retorno: 'https://x/google', painel: 'https://painel.teste', buscarGoogle: g.buscar,
-    consultar: async ({ cnpj, nsu }) => { pedidos.push([cnpj, String(nsu)]); if (cnpj !== CNPJ) throw new ErroAdn('Sem procuração.', 'procuracao', 60); return String(nsu) === '0' ? lote : []; } });
+    consultar: async ({ cnpj, nsu }) => { pedidos.push([cnpj, String(nsu)]); if (cnpj !== CNPJ) throw new ErroAdn('Sem procuração.', 'procuracao', 60); return String(nsu) === '0' ? lote : String(nsu) === '4' ? novidade : []; } });
   fim.push(() => pool.end());
   const base = 'https://x.supabase.co/nacional';
   const api = (acao, d = {}, token = 'admin') => atender(new Request(`${base}/api/${acao}`, { method: 'POST', headers: { origin: 'https://painel.teste', ...(token && { authorization: `Bearer ${token}` }) }, body: JSON.stringify({ escritorio: ESC, ...d }) }));
@@ -210,6 +212,25 @@ test('certificado, fila, notas, cancelamento, ZIP e permissões', { skip: !DB &&
   await ok('configurar', { diaria: true, frequencia: 'mensal', dia_mes: 1, horario: '08:00' });
   const ag = (await q(`select to_char(proxima_busca at time zone 'America/Sao_Paulo','DD HH24:MI') d from nacional.empresas where company_id = '${E1}'`)).rows[0].d;
   assert.equal(ag, '01 08:00');
+  // Nota que entra depois da primeira busca do mês fechado: um alerta por empresa, sem repetir; a primeira busca não avisa
+  const doAlerta = async () => (await q("select empresa_id, tipo, titulo, detalhe, competencia from alertas where acao = 'ver_notas' order by titulo")).rows;
+  const rodar = async () => { for (let i = 0; i < 2; i++) { await q("update nacional.empresas set consultar_apos = null, proxima_busca = now(), status = 'na_fila' where company_id = $1", [E1]); await fila('segredo'); await executar(); } };
+  assert.deepEqual(await doAlerta(), []); await rodar(); assert.deepEqual(await doAlerta(), [], 'sem novidade não avisa');
+  let pn = (await ok('painel', { competencia: '2026-11' })).empresas[0]; assert.ok(pn.fechada_em); assert.deepEqual([pn.novas_tomadas, pn.canceladas_depois], [0, 0]);
+  novidade = [nota(5, chave(5), '99999999000199', CNPJ, '<valores><vServPrest><vServ>1850.00</vServ></vServPrest></valores>'), cancel(6, chave(1))];
+  await rodar(); await rodar();
+  assert.deepEqual(await doAlerta(), [
+    { empresa_id: E1, tipo: 'mudanca', titulo: 'Entrou nota nova de nov/2026 depois da primeira busca', detalhe: '1 tomada, R$ 1.850,00. Confira a apuração e baixe as notas de novo.', competencia: '2026-11' },
+    { empresa_id: E1, tipo: 'mudanca', titulo: 'Nota de nov/2026 cancelada depois da primeira busca', detalhe: 'tomada nº 1, R$ 1.000,00. Confira a apuração.', competencia: '2026-11' }]);
+  pn = (await ok('painel', { competencia: '2026-11' })).empresas[0]; assert.deepEqual([pn.novas_tomadas, pn.novas_prestadas, pn.novas_valor, pn.canceladas_depois], [1, 0, 185000, 1]); assert.ok(pn.novas_em);
+  await q("update nacional.empresas set consultar_apos = null, proxima_busca = null, status = 'nao_consultada'");
+
+  // Rotina em vários dias do mês
+  const agenda = async (ref) => (await q(`select to_char(nacional.proxima_agenda_dias('08:00', $1, 'mensal', dias_mes, null) at time zone 'America/Sao_Paulo', 'DD/MM HH24:MI') d from nacional.acesso where office_id = $2`, [ref, ESC])).rows[0].d;
+  await ok('configurar', { dias_mes: [5, 1, 5] });
+  assert.deepEqual([await agenda('2027-01-01T16:00:00-03:00'), await agenda('2027-01-05T08:00:00-03:00'), await agenda('2027-01-31T10:00:00-03:00')], ['05/01 08:00', '01/02 08:00', '01/02 08:00']);
+  const cf = await ok('painel', { competencia: '2026-11' }); assert.deepEqual(cf.dias_mes, [1, 5]); assert.equal(cf.proximas.length, 2);
+  assert.equal((await api('configurar', { dias_mes: [] })).status, 400); assert.equal((await api('configurar', { dias_mes: [32] })).status, 400);
   await ok('configurar', { remover: true });
   assert.equal((await q('select diaria from nacional.acesso')).rows[0].diaria, true, 'rotina segue para quem tem certificado próprio');
   assert.equal((await ok('buscar', { empresas: null, competencia: '2026-11' })).novos, 1, 'só a que tem certificado próprio');
