@@ -1,7 +1,7 @@
-import { cnpjValido } from './cnpj.js?v=202701011810';
+import { cnpjValido } from './cnpj.js?v=202701012100';
 import { createClient } from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.49.4/+esm';
-import { SUPABASE_URL, SUPABASE_KEY } from './config.js?v=202701011810';
-import { criarTelaNacional } from './nacional.js?v=202701011810';
+import { SUPABASE_URL, SUPABASE_KEY } from './config.js?v=202701012100';
+import { criarTelaNacional } from './nacional.js?v=202701012100';
 
 const sb = createClient(SUPABASE_URL, SUPABASE_KEY);
 // Toda gravação feita pelo painel joga fora os dados guardados (guardado()), para a tela seguinte vir atualizada.
@@ -175,7 +175,7 @@ function buscarMenu() {
     const vivos = await Promise.all(exes.filter(x => ['rodando', 'pendente'].includes(x.status)).map(async rod => {   // andamento: empresas terminadas / empresas do pedido
       const [dl, tot] = await Promise.all([
         sb.from('downloads').select('empresa_id,status,mensagem,atualizado_em').eq('execucao_id', rod.id).order('atualizado_em').limit(1000),
-        rod.ie ? null : sb.from('empresas').select('id', { count: 'exact', head: true }).eq('escritorio_id', rod.escritorio_id).eq('ativa', true).not('ie', 'is', null),
+        sb.from('empresas').select('id', { count: 'exact', head: true }).eq('escritorio_id', rod.escritorio_id).eq('ativa', true).not('ie', 'is', null),
       ]);
       const lista = dl?.data || [], ehDf = d => /^DF\b|Agênci@Net/.test(d.mensagem || '');
       const porEmp = {};
@@ -183,8 +183,9 @@ function buscarMenu() {
       const feitas = Object.values(porEmp).filter(l => l.every(d => !['fila', 'processando'].includes(d.status))).length;
       const dfFila = new Set(lista.filter(d => ehDf(d) && ['fila', 'processando'].includes(d.status)).map(d => d.empresa_id)).size;
       const aguardandoOrganizador = lista.filter(d => d.status === 'processando' && /^ZIP baixado\. Aguardando o organizador/i.test(d.mensagem || '')).length;
-      const total = rod.ie ? rod.ie.split(',').filter(Boolean).length : (tot?.count || 0);
-      return { exe: rod, feitas, total: Math.max(total, feitas), dfFila, aguardandoOrganizador, ult: lista.at(-1) || null };
+      const doPedido = (rod.ie || '').split(',').filter(Boolean), deGoias = doPedido.filter(x => x.replace(/\D/g, '').length < 14);   // CNPJ = DF, contado à parte
+      const total = rod.ie ? (deGoias.length || doPedido.length) : (tot?.count || 0);
+      return { exe: rod, feitas, total: Math.max(total, feitas), fora: doPedido.length > 1 ? Math.max(0, (tot?.count || 0) - total) : 0, dfFila, aguardandoOrganizador, ult: lista.at(-1) || null };
     }));
     // Download andando de verdade: teve novidade (ou foi pedido) nos últimos 15 min. Só aí o painel atualiza a cada 10 s.
     st.andando = vivos.some(v => Date.now() - new Date(v.ult?.atualizado_em || v.exe.iniciada_em || v.exe.solicitada_em) < 15 * 60000);
@@ -255,7 +256,7 @@ function partesDoMenu(m, ativo) {
       semNovidade ? 'Sem novidade há mais de 15 min. Confira o computador.' : '';
     return `<div class="card run"><div class="spin${offline || v.exe.status === 'pendente' ? ' pausado' : ''}" aria-hidden="true"></div><div style="min-width:0">
         <div class="t">${titulo} · ${h(v.exe.escritorios?.nome || '')}${pc ? ' · ' + h(pc.nome) : ''}${v.exe.competencia ? ' · ' + compNome(v.exe.competencia) : ''}</div>
-        <div class="d">${v.total ? `${v.feitas} de ${v.total} ${v.total === 1 ? 'empresa terminada' : 'empresas terminadas'}` : 'Aguardando dados da execução'}${v.aguardandoOrganizador ? ` · ${v.aguardandoOrganizador} ${v.aguardandoOrganizador === 1 ? 'download aguarda' : 'downloads aguardam'} o Organizador` : ''}${v.dfFila ? ` · DF: ${v.dfFila} na fila do Agênci@Net` : ''}${v.ult ? ` · última novidade ${haQuanto(v.ult.atualizado_em)}${v.ult.mensagem ? ': ' + h(v.ult.mensagem) : ''}` : ''}</div>
+        <div class="d">${v.total ? `${v.feitas} de ${v.total} ${v.total === 1 ? 'empresa terminada' : 'empresas terminadas'}` : 'Aguardando dados da execução'}${v.fora ? ` · as outras ${v.fora} não serão refeitas` : ''}${v.aguardandoOrganizador ? ` · ${v.aguardandoOrganizador} ${v.aguardandoOrganizador === 1 ? 'download aguarda' : 'downloads aguardam'} o Organizador` : ''}${v.dfFila ? ` · DF: ${v.dfFila} na fila do Agênci@Net` : ''}${v.ult ? ` · última novidade ${haQuanto(v.ult.atualizado_em)}${v.ult.mensagem ? ': ' + h(v.ult.mensagem) : ''}` : ''}</div>
         ${orientacao ? `<div class="d"><b>${orientacao}</b></div>` : ''}
         <div class="pb"><span style="width:${v.total ? Math.round(v.feitas / v.total * 100) : 3}%"></span></div></div>
         <div style="display:flex;gap:8px;flex-wrap:wrap"><a class="btn s lk" href="#/rotina/${v.exe.escritorio_id}?execucao=${encodeURIComponent(v.exe.id)}">Ver detalhes</a><button type="button" class="btn s del-o" data-cancelar-exe="${v.exe.id}" data-nome="${h(v.exe.escritorios?.nome || '')}" title="Cancela só este pedido">Cancelar</button></div></div>`; }).join('');
@@ -268,13 +269,16 @@ function partesDoMenu(m, ativo) {
   const faixas = parados.map(p => `<div class="card faixa-err"><b>${h(p.nome)} parou na verificação "Confirme que é humano".</b> Entre por acesso remoto nele e clique na caixinha da aba da Sefaz; o download continua sozinho.</div>`).join('') + faixaVivo + faixaFila;
   return { lado, faixas };
 }
+async function cancelarExe(id) {
+  await q(sb.from('execucoes').update({ status: 'falhou', finalizada_em: new Date().toISOString() }).eq('id', id).in('status', ['pendente', 'aguardando_pc', 'rodando']));
+  await q(sb.from('downloads').update({ status: 'erro', mensagem: 'Cancelado pelo painel' }).eq('execucao_id', id).in('status', ['fila', 'processando']));
+}
 document.addEventListener('click', async ev => {
   const bt = ev.target.closest('[data-cancelar-exe]'); if (!bt) return;
   if (!await confirmar('Cancelar este pedido?', `${bt.dataset.nome}: o computador para em até 1 minuto. Se estiver desligado, não retoma quando ligar. O que já foi importado continua guardado.`, 'Sim, cancelar pedido')) return;
   const id = bt.dataset.cancelarExe;
   try {
-    await q(sb.from('execucoes').update({ status: 'falhou', finalizada_em: new Date().toISOString() }).eq('id', id).in('status', ['pendente', 'aguardando_pc', 'rodando']));
-    await q(sb.from('downloads').update({ status: 'erro', mensagem: 'Cancelado pelo painel' }).eq('execucao_id', id).in('status', ['fila', 'processando']));
+    await cancelarExe(id);
   } catch (_) { return; }
   toast('Pedido cancelado.'); limparCache();
   if (st.reexibir) atualizarSozinho(true); else renovarFaixas().catch(() => {});
@@ -516,7 +520,7 @@ function ligarOrdenacao() {
         gravarLocal(chave, JSON.stringify({ col: i, dir })); ordenarTabela(tab, i, dir);
       };
     });
-    try { const o = JSON.parse(lerLocal(chave) || 'null'); if (o && tab.tHead.rows[0].cells[o.col]?.classList.contains('ord')) ordenarTabela(tab, o.col, o.dir); } catch (_) {}
+    if (!tab.hasAttribute('data-semlembrar')) try { const o = JSON.parse(lerLocal(chave) || 'null'); if (o && tab.tHead.rows[0].cells[o.col]?.classList.contains('ord')) ordenarTabela(tab, o.col, o.dir); } catch (_) {}
   });
 }
 
@@ -673,8 +677,7 @@ async function baixarTodas(escId, soContinuar = false) {
   });
   if (!modo) return false;
   if (modo === 'continuar' && !falta.length) { toast('Não falta nenhuma empresa neste mês.'); return false; }
-  await pedirExecucao(escId, modo === 'continuar' ? falta.map(ieOuCnpj).join(',') : null);
-  return true;
+  return await pedirExecucao(escId, modo === 'continuar' ? falta.map(ieOuCnpj).join(',') : null) !== false;
 }
 const qtd = (b, emp, tipo) => { const d = b.dlMap[emp.id + tipo]; return d && d.status !== 'erro' ? (d.qtd_notas ?? 0) : null; };
 
@@ -692,11 +695,11 @@ const cmpVer = (a, b) => { const x = String(a || '0').split('.').map(Number), y 
   for (let i = 0; i < Math.max(x.length, y.length); i++) { const d = (x[i] || 0) - (y[i] || 0); if (d) return d; } return 0; };
 const desatualizado = (p, principal) => !!principal && cmpVer(p.versao, principal) < 0;
 // Janela de confirmação (Cancelar / ação em vermelho). Devolve true se confirmou.
-function confirmar(titulo, texto, botao, cor = 'del') {
+function confirmar(titulo, texto, botao, cor = 'del', voltar = 'Cancelar') {
   return new Promise(resolve => {
     const fundo = document.createElement('div'); fundo.className = 'modal-fundo';
     fundo.innerHTML = `<div class="card modal" role="dialog" aria-modal="true"><h2>${h(titulo)}</h2><div style="font-size:14px;color:var(--ink2)">${h(texto)}</div>
-      <div style="display:flex;gap:10px;justify-content:flex-end"><button type="button" class="btn" id="mcanc">Cancelar</button><button type="button" class="btn ${cor}" id="mok">${h(botao)}</button></div></div>`;
+      <div style="display:flex;gap:10px;justify-content:flex-end"><button type="button" class="btn" id="mcanc">${h(voltar)}</button><button type="button" class="btn ${cor}" id="mok">${h(botao)}</button></div></div>`;
     document.body.appendChild(fundo);
     const fechar = ok => { fundo.remove(); resolve(ok); };
     fundo.querySelector('#mcanc').onclick = () => fechar(false);
@@ -740,11 +743,25 @@ function ligarSeletorPc(escritorioId) {
   };
 }
 
+// Já tem pedido aberto com as mesmas empresas (ou rodando neste computador, que só faz um por vez)? Avisa antes de criar outro.
+async function liberarPedido(escritorioId, ie, alvo) {
+  const abertos = await q(sb.from('execucoes').select('id,status,pc_id,ie,competencia').eq('escritorio_id', escritorioId)
+    .in('status', ['pendente', 'rodando', 'aguardando_pc']).gte('solicitada_em', new Date(Date.now() - 12 * 3600e3).toISOString()));
+  const novas = new Set(String(ie || '').split(',').filter(Boolean));
+  const batem = abertos.filter(x => (!x.competencia || x.competencia === st.comp) &&
+    (!ie || !x.ie || x.ie.split(',').some(i => novas.has(i)) || !alvo && x.status !== 'aguardando_pc' && (!x.pc_id || x.pc_id === meuPc())));
+  if (!batem.length) return true;
+  if (!await confirmar('Já tem um pedido em andamento', `${compNome(st.comp)}: se ele está baixando, deixe terminar. Se travou, comece outro: o atual é cancelado e o que já foi importado continua guardado.`, 'Cancelar o atual e começar outro', 'del', 'Deixar terminar')) return false;
+  for (const x of batem) await cancelarExe(x.id);
+  return true;
+}
+
 async function pedirExecucao(escritorioId, ie = null) {
   limparCache(); setTimeout(() => carregarMenu(true), 1500);
   const pcs = await carregarPcs();
   const { data: es } = await sb.from('escritorios').select('id,pc_padrao').eq('id', escritorioId).maybeSingle();
   const alvo = pcEscolhido(es || { id: escritorioId }, pcs);
+  if (!await liberarPedido(escritorioId, ie, alvo)) return false;
   if (alvo) {
     // Outro computador: o pedido fica no banco e a extensão de lá pega sozinha.
     const pc = pcs.find(p => p.id === alvo);
@@ -755,7 +772,7 @@ async function pedirExecucao(escritorioId, ie = null) {
     return;
   }
   const temExtensao = temExtensaoAqui();
-  const exe = await q(sb.from('execucoes').insert({ escritorio_id: escritorioId, origem: 'manual', status: 'pendente' }).select('id').single());   // igual à 3.7.7
+  const exe = await q(sb.from('execucoes').insert({ escritorio_id: escritorioId, origem: 'manual', status: 'pendente', competencia: st.comp, ie }).select('id').single());
   if (temExtensao) {
     // Extensão do Chrome instalada: ela faz o login na Sefaz e baixa as notas.
     const pedido = { escritorio_id: escritorioId, execucao_id: exe.id, ie, comp: st.comp };   // competência escolhida no painel
@@ -1161,10 +1178,11 @@ async function telaSefaz(id, aba = 'empresas') {
   const es = b.escritorios.find(e => e.id === id);
   if (!es) return layout(vez, 'importacao', '<div class="empty">Cadastre um escritório para começar a importar.</div>');
   let ne = 0, ns = 0;
-  const D = { ok: 0, fila: 0, erro: 0, nao: 0, base: 0 };
+  const D = { ok: 0, fila: 0, erro: 0, nao: 0, antigo: 0, base: 0 };
+  const mesNoSite = Object.values(b.dlMap).some(d => d.guardado_em);   // mês todo no formato antigo: o card conta como antes
   for (const e of b.empresas) {
     ne += qtd(b, e, 'entrada') || 0; ns += qtd(b, e, 'saida') || 0;
-    const k = chaveDl(b, e); if (k !== 'fora') { D.base++; D[k === 'atencao' ? 'ok' : k]++; }
+    const k = chaveDl(b, e); if (k !== 'fora') { D.base++; D[!['ok', 'atencao'].includes(k) ? k : mesNoSite && faltaSefaz(b, e) ? 'antigo' : 'ok']++; }
   }
   let corpo = '';
   const sel = selecao[id] = selecao[id] || new Set();
@@ -1224,7 +1242,7 @@ async function telaSefaz(id, aba = 'empresas') {
       </tbody></table><div class="empty" id="fvazio" hidden>Nenhuma empresa com esse filtro. <a href="#" id="flimpar">Limpar filtro</a></div>` : `<div class="empty">Nenhuma empresa ainda. <a href="#/empresa/novo?esc=${id}">Cadastre</a> ou importe sua planilha.</div>`}</div>`;
   } else if (aba === 'downloads') {
     const dls = await guardado('hist|' + id, () => q(sb.from('downloads').select('*, empresas(razao_social)').eq('escritorio_id', id).order('atualizado_em', { ascending: false }).limit(100)));
-    corpo = `<div class="card tbl-wrap">${dls.length ? `<table class="tbl"><thead><tr><th>Quando</th><th>Empresa</th><th>Competência</th><th>Tipo</th><th class="c">Notas</th><th>Situação</th><th>Detalhe</th></tr></thead><tbody>
+    corpo = `<div class="card tbl-wrap">${dls.length ? `<table class="tbl" data-semlembrar><thead><tr><th>Quando</th><th>Empresa</th><th>Competência</th><th>Tipo</th><th class="c">Notas</th><th>Situação</th><th>Detalhe</th></tr></thead><tbody>
       ${dls.map(d => `<tr><td>${quando(d.atualizado_em)}</td><td>${h(d.empresas?.razao_social)}</td><td>${compNome(d.competencia)}</td><td>${d.tipo === 'entrada' ? 'Entrada' : 'Saída'}</td><td class="c">${d.qtd_notas ?? '—'}</td>
         <td><span class="pill ${ST_DL[d.status][0]}">${ST_DL[d.status][1]}</span></td><td class="sub">${h(d.mensagem || d.arquivo || '')}</td></tr>`).join('')}
       </tbody></table>` : '<div class="empty">Nenhum download ainda.</div>'}</div>`;
@@ -1242,7 +1260,7 @@ async function telaSefaz(id, aba = 'empresas') {
     ${goias.some(e => !e.contador_id) && (!cred || cred.situacao === 'recusada') ? `<section class="card run" style="grid-template-columns:1fr auto"><div><div class="t">${cred ? 'A Sefaz recusou a senha do contador' : 'Falta o login do contador'}</div><div class="d">${cred ? 'Atualize a senha para voltar a baixar.' : 'Sem ele, as notas de Goiás não são baixadas.'}</div></div><button type="button" class="btn s p" data-aba="config">Configurar</button></section>` : ''}
     <section class="kpis">
       ${kpi({ ico: 'baixar', cor: D.erro ? 'vm' : D.base && D.ok === D.base ? 'vd' : 'az', l: 'Downloads concluídos', v: D.ok, de: 'de ' + D.base, attrs: `data-ir-chip="${D.erro ? 'erro' : D.fila ? 'fila' : D.nao ? 'nao' : 'ok'}" title="Mostrar ${D.erro ? 'as empresas com erro' : D.fila ? 'as que estão na fila' : D.nao ? 'as que faltam baixar' : 'as concluídas'}"`,
-        sub: [[D.erro, 'com erro'], [D.fila, 'na fila'], [D.nao, 'não baixado']].filter(x => x[0]).map(x => x.join(' ')).join(' · ') || 'tudo baixado', pct: D.base ? Math.round(D.ok / D.base * 100) : null })}
+        sub: [[D.erro, 'com erro'], [D.fila, 'na fila'], [D.nao, 'não baixado'], [D.antigo, 'só no formato antigo']].filter(x => x[0]).map(x => x.join(' ')).join(' · ') || 'tudo baixado', pct: D.base ? Math.round(D.ok / D.base * 100) : null })}
       ${kpi({ ico: 'entra', l: 'Notas de entrada', v: ne, sub: 'NF-e e NFC-e' })}
       ${kpi({ ico: 'sai', l: 'Notas de saída', v: ns, sub: 'NF-e e NFC-e' })}
       ${kpi({ ico: 'troca', cor: 'az', l: 'Login do contador', v: goias.length, sub: noDF ? `Goiás · ${noDF} no DF por certificado` : 'empresas de Goiás' })}
