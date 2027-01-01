@@ -1,3 +1,4 @@
 [
-  "SEFAZ-DF: os ZIPs usam nomes curtos e levam o caminho completo em uma guia separada, evitando que o destino seja cortado. Atualize também o Organizador em Atualizações para recuperar os ZIPs antigos compatíveis."
+  "Sefaz Goiás: as notas vão direto para o site, sem passar pela pasta Downloads. Com Google Drive, o site salva na pasta da empresa; sem Drive, você baixa em qualquer computador.",
+  "Se der erro de internet ou da Sefaz, a importação para e avisa. Ao continuar, segue da empresa que parou, sem recomeçar do zero."
 ]

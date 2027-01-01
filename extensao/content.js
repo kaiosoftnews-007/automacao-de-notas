@@ -17,7 +17,6 @@
   const bg = m => new Promise((ok, err) => chrome.runtime.sendMessage(m, r => r?.erro ? err(new Error(r.erro)) : ok(r?.ok)));
   const ler = async () => (await chrome.storage.local.get('exec')).exec || null;
   const gravar = exec => chrome.storage.local.set({ exec: exec && { ...exec, atualizado: Date.now() } });
-  const limpo = t => String(t).replace(/[\\/:*?"<>|]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 80);
   const so = t => String(t || '').replace(/\D/g, '');
   let st = null, ocupado = false;
 
@@ -61,11 +60,11 @@
       <button id="an-diag" style="margin-top:6px;font-size:11px">Copiar diagnóstico</button>`;
     document.body.appendChild(caixa);
     $('#an-iniciar', caixa).onclick = iniciar;
-    $('#an-pausar', caixa).onclick = async () => { if (!st) return; st.rodando = !st.rodando; await gravar(st); st.rodando ? (location.href = st.urlForm) : dizer('Pausado.'); };
+    $('#an-pausar', caixa).onclick = async () => { if (!st) return; if (!st.rodando) return retomar(); st.rodando = false; await gravar(st); dizer('Pausado.'); };
     $('#an-erros', caixa).onclick = async () => {
       if (!st) return;
       st.fila.forEach(i => { if (i.etapa === 'erro') { i.etapa = 'pendente'; i.msg = ''; i.clicou = false; i.tent = 0; } });
-      Object.assign(st, { fase: 'consultas', rodando: true, voltas: 0 }); await gravar(st); irForm();
+      retomar();
     };
     $('#an-diag', caixa).onclick = async () => {
       const d = [`URL: ${location.href}`, `Estado: ${JSON.stringify({ ...st, fila: st?.fila?.map(i => `${i.ie}/${i.tipo}/${i.etapa}/${i.msg || ''}`) })}`,
@@ -98,6 +97,8 @@
 
   async function iniciar(execucao_id = null, compPedida = null) {
     if (typeof execucao_id !== 'string') execucao_id = null;
+    // 3.15.0: o botão Iniciar desta caixa continua a importação que parou pela metade, em vez de recomeçar do zero.
+    if (!execucao_id && st && !st.rodando && !so($('#an-ie', caixa).value) && st.fila.some(i => ['pendente', 'consultando', 'pedindo', 'pedido'].includes(i.etapa))) return retomar();
     try {
       const { sessao, escritorio } = await chrome.storage.local.get(['sessao', 'escritorio']);
       if (!sessao || !escritorio) return dizer('A extensão ainda não tem o login do painel: abra o painel (automacao-de-notas) neste Chrome, aperte F5 lá e depois clique em Iniciar aqui.');
@@ -134,7 +135,8 @@
       st = { rodando: true, fase: 'consultas', escritorio, ini: br(ini), fim: br(fim),
         comp: `${ini.getFullYear()}-${String(ini.getMonth() + 1).padStart(2, '0')}-01`, urlForm: location.href, fila, tentHist: 0, voltas: 0, execucao_id };
       await gravar(st);
-      await execucao({ status: 'rodando', iniciada_em: new Date().toISOString() });
+      await execucao({ status: 'rodando', iniciada_em: new Date().toISOString(), competencia: st.comp, mensagem: null });
+      await chrome.storage.local.set({ parada: null });
       passo();
     } catch (e) { dizer('Não consegui começar: ' + e.message); }
   }
@@ -149,9 +151,9 @@
     const t0 = Date.now(); let avisou = false;
     while (Date.now() - t0 < ESPERA_VERIFICACAO) {
       if (!(await ler())?.rodando) return false;
-      if (campo()?.value) { if (avisou) bg({ tipo: 'verificacaoOk' }).catch(() => {}); return true; }
+      if (campo()?.value) { if (st.verif) { st.verif = false; await gravar(st); } if (avisou) bg({ tipo: 'verificacaoOk' }).catch(() => {}); return true; }
       if (!avisou && Date.now() - t0 > 10e3) {
-        avisou = true; dizer('A Sefaz pediu a verificação. Clique na caixinha "Confirme que é humano" que eu continuo.');
+        avisou = true; st.verif = true; await gravar(st); dizer('A Sefaz pediu a verificação. Clique na caixinha "Confirme que é humano" que eu continuo.');
         bg({ tipo: 'verificacao' }).catch(() => {});   // aviso fixo no canto da tela + "!" no ícone da extensão
       }
       await dorme(1000);
@@ -215,17 +217,17 @@
       dizer(`${item.nome} · ${item.tipo}: a Sefaz está lenta; tentando de novo em 20 s...`);
       return irForm(20e3);
     }
-    return falhar(item, 'A Sefaz demorou mais de 3 minutos para responder (tentei 2 vezes). Clique em Refazer erros mais tarde.');
+    return parar(item, 'A Sefaz demorou mais de 3 minutos para responder (tentei 2 vezes).');
   }
 
   async function pedirDownload(item) {
     const todos = porTexto(/Baixar todos os arquivos/i, 'button,a,input[type=button],input[type=submit]')[0];
-    if (!todos) return falhar(item, `Achei ${item.n} nota(s), mas não o botão "Baixar todos os arquivos".`);
+    if (!todos) return parar(item, `Achei ${item.n} nota(s), mas não o botão "Baixar todos os arquivos".`);
     await clicar(todos); await dorme(1200);
     const opcao = porTexto(item.eventos ? /Baixar documentos e eventos/i : /Baixar somente documentos/i)[0];
     if (opcao) { (opcao.htmlFor ? document.getElementById(opcao.htmlFor) : $('input', opcao) || opcao).click(); await dorme(600); }
     const baixar = porTexto(/^Baixar$/i, 'button,a,input[type=button],input[type=submit]').pop();
-    if (!baixar) return falhar(item, 'Não achei o botão "Baixar" para confirmar o pedido.');
+    if (!baixar) return parar(item, 'Não achei o botão "Baixar" para confirmar o pedido.');
     item.etapa = 'pedindo'; item.pedidoEm = Date.now(); await gravar(st);
     await clicar(baixar); await dorme(3000);
     for (let i = 0; i < 15 && !naTelaHistorico(); i++) await dorme(1000);   // o Baixar leva para o Histórico
@@ -242,6 +244,53 @@
       if (naTelaHistorico()) return historico();
     }
     return irForm();
+  }
+
+  // ---------------------------------------------------------------- envio para o site
+  async function lerZip(link) {
+    const url = link.href && URL.canParse(link.href) ? new URL(link.href) : null;
+    if (!url || url.protocol !== 'https:' || !/(^|\.)sefaz\.go\.gov\.br$/i.test(url.hostname)) throw new Error('não achei o endereço do ZIP no Histórico da Sefaz');
+    const r = await fetch(url, { credentials: 'include', signal: AbortSignal.timeout(120_000) }).catch(() => { throw new Error('a internet ou a Sefaz caiu na hora de baixar o ZIP'); });
+    if (!r.ok) throw new Error(`a Sefaz respondeu ${r.status} na hora de baixar o ZIP`);
+    const b = new Uint8Array(await r.arrayBuffer());
+    if (b[0] !== 0x50 || b[1] !== 0x4b) throw new Error('a Sefaz não devolveu o ZIP');
+    return b;
+  }
+  /** Devolve {} se guardou; { erro } para parar; { erro, pular } quando o problema é só deste arquivo. */
+  async function mandarParaSite(item, link) {
+    let erro = '';
+    for (let t = 0; t < 3; t++) {
+      if (t) { dizer(`${item.nome} · ${item.tipo}: ${erro}. Tentando de novo (${t + 1}/3)...`); await dorme(10e3 * t); }
+      try {
+        const zip = await lerZip(link);
+        if (zip.length > 45e6) return { erro: 'O ZIP desta empresa passa de 45 MB. Baixe este direto no site da Sefaz.', pular: true };
+        let bin = ''; for (let k = 0; k < zip.length; k += 0x8000) bin += String.fromCharCode.apply(null, zip.subarray(k, k + 0x8000));
+        await bg({ tipo: 'guardarZip', caminho: `${st.escritorio.id}/${st.comp.slice(0, 7)}/${item.empresa_id}/${item.tipo}.zip`, b64: btoa(bin) });
+        await banco(item, { status: 'concluido', qtd_notas: item.n, arquivo: null, mensagem: null, guardado_em: new Date().toISOString() });
+        if (st.avisoBanco) throw new Error('o painel não registrou o arquivo');
+        return {};
+      } catch (e) { erro = e.message; }
+    }
+    return { erro: `O ZIP não chegou no site: ${erro}.` };
+  }
+
+  // ---------------------------------------------------------------- parar e continuar
+  // 3.15.0: falha de internet, da Sefaz ou do envio para tudo. Quem continuar segue desta empresa; o que já foi não é refeito.
+  async function parar(item, motivo) {
+    if (['consultando', 'pedindo'].includes(item.etapa) && !item.pedidoEm) { item.etapa = 'pendente'; item.clicou = false; }
+    item.msg = motivo; item.tent = 0;
+    Object.assign(st, { rodando: false, tentHist: 0, voltas: 0, histAberto: false });
+    await gravar(st);
+    const presos = st.fila.filter(i => i.dl && (i === item || i.etapa === 'pedido')).map(i => i.dl);
+    await bg({ tipo: 'parou', execucao_id: st.execucao_id || null, empresa: item.nome, lado: item.tipo, motivo, dls: presos }).catch(() => {});
+    dizer(`Parou em ${item.nome} · ${item.tipo}. ${motivo} Clique em Continuar para seguir desta empresa.`);
+  }
+  async function retomar() {
+    Object.assign(st, { rodando: true, tentHist: 0, voltas: 0, histAberto: false, verif: false, confParada: Date.now() });
+    if (st.fila.some(i => i.etapa === 'pedido')) st.fase = 'historico'; else st.fase = 'consultas';
+    await chrome.storage.local.set({ parada: null }); await gravar(st);
+    await execucao({ status: 'rodando', finalizada_em: null, mensagem: null });
+    location.href = st.urlForm;
   }
 
   // ---------------------------------------------------------------- histórico
@@ -282,23 +331,14 @@
     for (const [item, tr] of pares) {
       const link = $('a[href*="download" i],a[href],button:not([disabled])', tr);
       if (/processando|em process|aguard|fila|pendente/i.test(tr.innerText) || !link) continue;
-      st.histUsadas.push(chave(tr));
-      if (/erro|falh|expirad/i.test(tr.innerText)) { item.etapa = 'erro'; item.msg = 'A Sefaz não gerou o arquivo: ' + tr.innerText.replace(/\s+/g, ' ').slice(0, 100); await banco(item, { status: 'erro', mensagem: item.msg }); continue; }
-      const mmaaaa = st.comp.slice(5, 7) + st.comp.slice(0, 4);   // ex.: 102026
-      const tipoNome = item.tipo === 'entrada' ? 'Entrada' : 'Saida';
-      // 3.12.1: dentro da pasta da empresa, sempre na subpasta NOTAS (usa a que existir, notas/NOTAS; se não tiver, o organizador cria).
-      const nomeArq = `NOTAS\\${mmaaaa}\\${tipoNome}_${mmaaaa}.zip`;
-      const final = `${item.mae}\\${limpo(item.codigo ? `${item.codigo} - ${item.nome}` : item.nome)}\\${nomeArq}`;
-      // O Chrome só salva em Downloads: o destino vai escrito no próprio nome do ZIP, e o organizador do
-      // Windows move para a pasta da empresa (sem pasta no cadastro, acha ou cria a pasta dentro da pasta mãe).
-      const guia = JSON.stringify({ m: item.mae, c: item.codigo, n: item.nome, a: nomeArq });
-      const b64 = btoa(unescape(encodeURIComponent(guia))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
-      // 3.9.1: ainda não é "concluído": o background acompanha o ZIP e só marca quando ele chegar na pasta.
-      await banco(item, { status: 'processando', qtd_notas: item.n, arquivo: final, mensagem: 'Baixando o ZIP da Sefaz...' });
-      await bg({ tipo: 'nomeDownload', nome: `Notas Sefaz/_organizar/${item.ie}_${item.tipo}_${mmaaaa}__${b64}.zip`, dl: item.dl || null });
-      item.etapa = 'baixado'; await gravar(st);
-      dizer(`Baixando ${item.nome} · ${item.tipo}...`);
-      await clicar(link); await dorme(5000);
+      if (/erro|falh|expirad/i.test(tr.innerText)) { st.histUsadas.push(chave(tr)); item.etapa = 'erro'; item.msg = 'A Sefaz não gerou o arquivo: ' + tr.innerText.replace(/\s+/g, ' ').slice(0, 100); await banco(item, { status: 'erro', mensagem: item.msg }); continue; }
+      // 3.15.0: lê o ZIP aqui mesmo e manda para o site (Google Drive ou "Salvar neste computador"). Não passa mais por Downloads.
+      dizer(`Enviando para o site: ${item.nome} · ${item.tipo}...`);
+      await banco(item, { status: 'processando', qtd_notas: item.n, mensagem: 'Enviando o ZIP para o site...' });
+      const r = await mandarParaSite(item, link);
+      if (r.pular) { st.histUsadas.push(chave(tr)); item.etapa = 'erro'; item.msg = r.erro; await banco(item, { status: 'erro', mensagem: r.erro }); await gravar(st); continue; }
+      if (r.erro) return parar(item, r.erro);
+      st.histUsadas.push(chave(tr)); item.etapa = 'baixado'; item.msg = ''; await gravar(st);
     }
     const proxima = async () => {                     // empresa terminada: segue para a próxima ou encerra
       st.tentHist = 0;
@@ -307,8 +347,7 @@
     };
     if (!pend().length) return proxima();
     if (++st.tentHist > MAX_HIST) {
-      for (const i of pend()) { i.etapa = 'erro'; i.msg = linhas.length ? 'O arquivo não ficou pronto na fila da Sefaz.' : 'Não consegui ler o Histórico de Downloads.'; await banco(i, { status: 'erro', mensagem: i.msg }); }
-      return proxima();
+      return parar(pend()[0], linhas.length ? 'A Sefaz não gerou o arquivo em 30 minutos.' : 'Não consegui ler o Histórico de Downloads.');
     }
     dizer(`${pend().map(i => `${i.nome} · ${i.tipo}`).join(', ')}: aguardando a Sefaz gerar o arquivo. Olho de novo em 20 s (${st.tentHist}/${MAX_HIST}).`);
     if (naHist) return recarregarHistorico();
@@ -329,7 +368,7 @@
   async function concluir() {
     st.rodando = false; const c = e => st.fila.filter(i => i.etapa === e).length;
     await execucao({ status: !c('erro') ? 'concluida' : (c('erro') < st.fila.length ? 'com_erros' : 'falhou'), finalizada_em: new Date().toISOString() });
-    dizer(`Terminou: ${c('baixado')} baixados, ${c('sem_notas')} sem notas, ${c('erro')} com erro. Os ZIPs vão para a pasta de cada empresa.`);
+    dizer(`Terminou: ${c('baixado')} baixados, ${c('sem_notas')} sem notas, ${c('erro')} com erro. As notas estão no site.`);
     await gravar(st); bg({ tipo: 'avisar', texto: st.msg }).catch(() => {});
   }
 
@@ -366,7 +405,7 @@
         const ex = await bg({ tipo: 'api', caminho: `execucoes?select=status&id=eq.${st.execucao_id}` }).catch(() => null);
         if (ex?.[0] && ['falhou', 'concluida', 'com_erros'].includes(ex[0].status)) {
           st.rodando = false; await gravar(st); desenhar();
-          return dizer('Parado pelo painel. O que já foi baixado continua na pasta.');
+          return dizer('Parado pelo painel. O que já foi baixado continua guardado.');
         }
       }
       if (/requer nova autentica/i.test(texto())) return dizer('A Sefaz pediu a senha de novo. Digite, autentique e abra "Baixar XML NFE" — eu continuo de onde parei.');
@@ -386,13 +425,13 @@
       }
       if (!item) return await concluir();
       if (!$('#cmpNumIeDest')) {
-        if (++st.voltas > 3) { st.rodando = false; await gravar(st); return dizer('Não encontrei a tela de consulta. Abra "Baixar XML NFE" e clique em Continuar.'); }
+        if (++st.voltas > 3) return await parar(item, 'Não encontrei a tela "Baixar XML NFE" da Sefaz.');
         if (st.voltas === 2) st.urlForm = CONSULTA;
         return await irForm();
       }
       st.voltas = 0;
       if (!(await contadorCerto(item))) return;
-      try { await preencherEPesquisar(item); } catch (e) { await falhar(item, e.message); }
+      try { await preencherEPesquisar(item); } catch (e) { await parar(item, `A tela da Sefaz não respondeu como esperado: ${e.message}.`); }
     } catch (e) { dizer('Erro: ' + e.message); }
     finally { ocupado = false; if (st) gravar(st); }
   }
@@ -426,6 +465,6 @@
       }
       montar(); $('#an-ie', caixa).value = pedido.ie || ''; return iniciar(pedido.execucao_id, pedido.comp);
     }
-    if ($('#cmpNumIeDest') || $('#btnHistoricoDownload') || (await ler())?.rodando) passo();
+    if ($('#cmpNumIeDest') || $('#btnHistoricoDownload') || naTelaHistorico() || (await ler())?.rodando) passo();
   }, 600);
 })();

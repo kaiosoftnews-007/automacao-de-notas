@@ -166,6 +166,18 @@ function AtualizarExtensao($zip) {
   }
 }
 
+# 29/12/2026: o Chrome ainda verifica o ZIP (vírus) depois de terminar de baixar. Se o organizador move antes,
+# o Chrome acusa "Falha na verificação de vírus". Por isso espera o arquivo ficar parado (mesmo tamanho) por $ESPERA segundos.
+$ESPERA = 20
+$visto = @{}
+function Pronto($caminho) {
+  if (Test-Path -LiteralPath "$caminho.crdownload") { $visto.Remove($caminho); return $false }
+  $tam = (Get-Item -LiteralPath $caminho -ErrorAction SilentlyContinue).Length
+  $v = $visto[$caminho]
+  if (-not $v -or $v.tam -ne $tam) { $visto[$caminho] = @{ tam = $tam; em = Get-Date }; return $false }
+  return ((Get-Date) - $v.em).TotalSeconds -ge $ESPERA
+}
+
 Anotar "iniciado (vigiando $base)"
 while ($true) {
   if (Test-Path -LiteralPath $base) {
@@ -175,7 +187,7 @@ while ($true) {
     }
     # Formato novo: o destino vem no próprio nome do ZIP
     foreach ($zip in Get-ChildItem -LiteralPath $base -Filter '*__*.zip' -File) {
-      if (Test-Path -LiteralPath "$($zip.FullName).crdownload") { continue }
+      if (-not (Pronto $zip.FullName)) { continue }
       try {
         $g = GuiaDoNome $zip.Name
         if (-not $g -or -not $g.arquivo) { continue }
@@ -190,7 +202,7 @@ while ($true) {
     # ZIP com guia em arquivo .destino.txt ao lado (DF e versões antigas).
     foreach ($guia in Get-ChildItem -LiteralPath $base -Filter '*.destino.txt' -File) {
       $zip = $guia.FullName -replace '\.destino\.txt$', ''
-      if (-not (Test-Path -LiteralPath $zip) -or (Test-Path -LiteralPath "$zip.crdownload")) { continue }
+      if (-not (Test-Path -LiteralPath $zip) -or -not (Pronto $zip)) { continue }
       try {
         $g = @{}
         foreach ($linha in Get-Content -LiteralPath $guia.FullName -Encoding UTF8) {
@@ -208,5 +220,6 @@ while ($true) {
       }
     }
   }
+  foreach ($c in @($visto.Keys)) { if (-not (Test-Path -LiteralPath $c)) { $visto.Remove($c) } }   # já saiu da pasta
   Start-Sleep -Seconds 5
 }

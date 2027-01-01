@@ -1,14 +1,24 @@
+import { cnpjValido } from './cnpj.js?v=202701011810';
 import { createClient } from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.49.4/+esm';
-import { SUPABASE_URL, SUPABASE_KEY } from './config.js?v=202611121347';
+import { SUPABASE_URL, SUPABASE_KEY } from './config.js?v=202701011810';
+import { criarTelaNacional } from './nacional.js?v=202701011810';
 
 const sb = createClient(SUPABASE_URL, SUPABASE_KEY);
+// Toda gravação feita pelo painel joga fora os dados guardados (guardado()), para a tela seguinte vir atualizada.
+{
+  const from = sb.from.bind(sb), rpc = sb.rpc.bind(sb);
+  sb.from = t => { const c = from(t); for (const m of ['insert', 'update', 'upsert', 'delete']) { const f = c[m]; c[m] = (...a) => { limparCache(); return f.apply(c, a); }; } return c; };
+  sb.rpc = (nome, ...a) => { if (!['nacional_resumo', 'extensao_login_ler'].includes(nome)) limparCache(); return rpc(nome, ...a); };
+}
 const root = document.getElementById('root');
 
 // ---------- constantes ----------
 const OBRIG = [
-  ['impt_nfs', 'Impt. NFs'], ['apuracao', 'Apuração'], ['pgdas', 'PGDAS'],
+  ['impt_nfs', 'Impt. Sefaz'], ['impt_nacional', 'Impt. Portal'], ['apuracao', 'Apuração'], ['pgdas', 'PGDAS'],
   ['efd_icms_ipi', 'EFD ICMS IPI'], ['efd_contrib', 'EFD Contrib.'], ['mit', 'MIT'], ['efd_reinf', 'EFD Reinf'],
 ];
+// Impt. Portal não vem do cadastro: vale para as empresas habilitadas no Portal Nacional.
+const OBRIG_CAD = OBRIG.filter(([k]) => k !== 'impt_nacional');
 const REGIMES = { simples: 'Simples', presumido: 'Presumido', real: 'Real', mei: 'MEI', outro: 'Outro' };
 const ST_ENT = { ok: ['ok', 'OK'], pendente: ['pe', 'Pend.'], atrasado: ['er', 'Atraso'], na: ['na', '—'], semmov: ['sm', 'Sem mov.'] };
 const CICLO = { pendente: 'ok', ok: 'na', na: 'atrasado', atrasado: 'pendente', semmov: 'ok' };
@@ -21,7 +31,7 @@ const DIAS = ['Dom', 'Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb'];
 const ICON = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#142744" stroke-width="2" aria-hidden="true"><path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"/><path d="M14 3v6h6"/><path d="M12 12v6"/><path d="M9 15l3 3 3-3"/></svg>';
 
 // ---------- estado ----------
-const st = { session: null, perfil: null, comp: compPadrao(), vez: 0, cache: new Map(), fEsc: {}, reexibir: null };
+const st = { session: null, perfil: null, comp: compPadrao(), vez: 0, cache: new Map(), partes: new Map(), fEsc: {}, reexibir: null };
 const selecao = {};   // empresas marcadas em cada escritório (IEs), para o botão Baixar selecionadas
 
 function compPadrao() { const d = new Date(); d.setDate(1); d.setMonth(d.getMonth() - 1); return iso(d); }
@@ -80,7 +90,7 @@ function editarEscritorio(es) {
       <label class="f">Nome<input name="nome" required value="${h(es.nome)}"></label>
       <label class="f">CNPJ<input name="cnpj" value="${h(es.cnpj)}"></label>
       <label class="f">E-mail de contato<input name="email_contato" type="email" value="${h(es.email_contato)}"></label>
-      <div class="sub">O login da Sefaz desse escritório fica em <a href="#/acesso?esc=${es.id}">Acesso à Sefaz</a>.</div>
+      <div class="sub">O login da Sefaz desse escritório fica em <a href="#/importacao?esc=${es.id}&aba=config">Importação, Sefaz, Acesso e rotina</a>.</div>
       <div style="display:flex;gap:10px;justify-content:flex-end"><button type="button" class="btn" id="ecanc">Cancelar</button><button type="submit" class="btn p">Salvar</button></div>
     </form>`;
     document.body.appendChild(fundo);
@@ -130,20 +140,33 @@ function confirmarComSenha(titulo, texto) {
 const go = r => { location.hash = r; };
 
 // ---------- layout ----------
-// Menu, computadores, alertas e o download que está rodando. Fica guardado por 60 s; a atualização automática força.
+// Menu, computadores, alertas e o download que está rodando. Passados 60 s, mostra o que tem e renova por trás.
 function carregarMenu(forcar = false) {
-  if (!forcar && st.menuP && Date.now() - st.menuEm < 60000) return st.menuP;
-  st.menuEm = Date.now();
-  st.menuP = (async () => {
+  if (!forcar && st.menuP) { if (Date.now() - st.menuEm >= 60000) renovarMenu().then(mudou => mudou && redesenhar()); return st.menuP; }
+  st.menuEm = Date.now(); st.principal = null;
+  return st.menuP = buscarMenu();
+}
+// Devolve true se algo do menu mudou.
+function renovarMenu() {
+  const antes = st.menuTxt, p0 = st.menuP; st.menuEm = Date.now();
+  return buscarMenu().then(m => { if (st.menuP !== p0) return false; st.menuP = Promise.resolve(m); return st.menuTxt !== antes; }).catch(() => false);
+}
+// Versão mais nova da extensão: muda pouco, vale 10 min.
+function versaoPrincipal() {
+  if (st.principal && Date.now() - st.principal.em < 600e3) return st.principal.p;
+  const p = Promise.all([sb.from('extensao_versoes').select('versao').eq('principal', true).maybeSingle(), versaoPublicada()])
+    .then(([r, pub]) => pub?.versao && (!r?.data?.versao || cmpVer(pub.versao, r.data.versao) > 0) ? pub.versao : r?.data?.versao || null);
+  st.principal = { em: Date.now(), p }; p.catch(() => { st.principal = null; });
+  return p;
+}
+const txtPcs = pcs => JSON.stringify(pcs.map(p => ({ ...p, ultimo_sinal: pcOnline(p) })));   // o sinal muda todo minuto; só importa online/offline
+function buscarMenu() {
+  return (async () => {
     const desde = new Date(Date.now() - 12 * 3600e3).toISOString();
-    const [al, pcsR, princR, exeR] = await Promise.all([
+    const [al, pcsR, principal, exeR] = await Promise.all([
       sb.from('alertas').select('id', { count: 'exact', head: true }).is('resolvido_em', null),
       sb.from('computadores').select('*').order('nome'),
-      sb.from('extensao_versoes').select('versao').eq('principal', true).maybeSingle().then(async r => {
-        const pub = await versaoPublicada();
-        if (pub?.versao && (!r?.data?.versao || cmpVer(pub.versao, r.data.versao) > 0)) return { data: { versao: pub.versao } };
-        return r;
-      }),
+      versaoPrincipal(),
       sb.from('execucoes').select('id,escritorio_id,status,pc_id,ie,competencia,solicitada_em,iniciada_em,escritorios(nome)')
         .in('status', ['pendente', 'rodando', 'aguardando_pc']).gte('solicitada_em', desde).order('solicitada_em', { ascending: false }).limit(10),
     ]);
@@ -163,23 +186,31 @@ function carregarMenu(forcar = false) {
       const total = rod.ie ? rod.ie.split(',').filter(Boolean).length : (tot?.count || 0);
       return { exe: rod, feitas, total: Math.max(total, feitas), dfFila, aguardandoOrganizador, ult: lista.at(-1) || null };
     }));
-    return { alertas: al?.count || 0, pcs: pcsR?.data || [], principal: princR?.data?.versao || null, exes, vivos };
+    // Download andando de verdade: teve novidade (ou foi pedido) nos últimos 15 min. Só aí o painel atualiza a cada 10 s.
+    st.andando = vivos.some(v => Date.now() - new Date(v.ult?.atualizado_em || v.exe.iniciada_em || v.exe.solicitada_em) < 15 * 60000);
+    const m = { alertas: al?.count || 0, pcs: pcsR?.data || [], principal, exes, vivos };
+    st.menuTxt = JSON.stringify({ ...m, pcs: txtPcs(m.pcs) });
+    return m;
   })();
-  return st.menuP;
 }
 
 // Troca de tela instantânea: mantém o menu e mostra "carregando" enquanto busca os dados
+// (só aparece se demorar mais de 150 ms; com dados guardados a tela nova já abre direto)
 function mostrarCarregando() {
+  clearTimeout(st.espera);
+  st.espera = setTimeout(pintarCarregando, 150);
+  root.querySelector('#side')?.classList.remove('open');
+}
+function pintarCarregando() {
   const m = root.querySelector('main');
   if (m) m.innerHTML = '<div class="esq"><i></i><i></i><i></i><i></i></div><div class="empty" style="padding:40px">Carregando…</div>';
-  const side = root.querySelector('#side'); if (side) side.classList.remove('open');
 }
 
 const ic = d => `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${d}"/></svg>`;
 const ICO = {
-  painel: 'M3 12l9-8 9 8M5 10v10h14V10', entregas: 'M5 12l4 4 10-10', escritorios: 'M4 21V5h10v16M14 9h6v12M8 9h2M8 13h2M8 17h2',
+  painel: 'M3 12l9-8 9 8M5 10v10h14V10', entregas: 'M4 6h16v14H4zM4 10h16M8 3v4M16 3v4', escritorios: 'M4 21V5h10v16M14 9h6v12M8 9h2M8 13h2M8 17h2',
   alertas: 'M12 3l9 16H3zM12 10v4M12 17h.01', acesso: 'M7 11V7a5 5 0 0110 0v4M5 11h14v10H5z', atualizacoes: 'M12 3v12M7 10l5 5 5-5M4 21h16',
-  rotina: 'M12 7v5l3 2M12 3a9 9 0 100 18 9 9 0 000-18z',
+  rotina: 'M12 7v5l3 2M12 3a9 9 0 100 18 9 9 0 000-18z', relatorios: 'M4 21V10M10 21V4M16 21v-8M21 21H3', importacao: 'M12 3v11M8 10l4 4 4-4M4 14v6h16v-6',
 };
 const haQuanto = t => {
   if (!t) return '—';
@@ -190,17 +221,16 @@ const haQuanto = t => {
 const CANCELADA = 'tela-cancelada';
 window.addEventListener('unhandledrejection', e => { if (e.reason === CANCELADA) e.preventDefault(); });
 
-async function layout(vez, ativo, conteudo) {
-  const m = await carregarMenu();
-  if (vez !== st.vez) throw CANCELADA;
+// Menu lateral e faixas do topo (verificação, execuções em andamento, fila).
+function partesDoMenu(m, ativo) {
   const pcs = m.pcs;
   const atrasados = m.principal ? pcs.filter(p => desatualizado(p, m.principal)).length : 0;
   const parados = pcs.filter(p => p.verificacao_desde && pcOnline(p));
   const itens = eAdmin()
-    ? [['#/', 'Painel geral', 'painel'], ['#/entregas', 'Visão de entregas', 'entregas'], ['#/escritorios', 'Escritórios', 'escritorios'],
-       ['#/alertas', 'Alertas', 'alertas'], ['#/acesso', 'Acesso à Sefaz', 'acesso'], ['#/atualizacoes', 'Atualizações', 'atualizacoes']]
-    : [['#/escritorio/' + st.perfil.escritorio_id, 'Meu escritório', 'escritorios'], ['#/entregas', 'Entregas', 'entregas'],
-       ['#/alertas', 'Alertas', 'alertas'], ['#/acesso', 'Acesso à Sefaz', 'acesso'], ['#/rotina/' + st.perfil.escritorio_id, 'Rotina automática', 'rotina']];
+    ? [['#/', 'Painel geral', 'painel'], ['#/entregas', 'Atividades mensais', 'entregas'], ['#/escritorios', 'Escritórios', 'escritorios'], ['#/importacao', 'Importação', 'importacao'], ['#/relatorios', 'Relatórios importação', 'relatorios'],
+       ['#/alertas', 'Alertas', 'alertas'], ['#/atualizacoes', 'Atualizações', 'atualizacoes']]
+    : [['#/entregas', 'Atividades mensais', 'entregas'], ['#/escritorio/' + st.perfil.escritorio_id, 'Meu escritório', 'escritorios'], ['#/importacao', 'Importação', 'importacao'], ['#/relatorios', 'Relatórios importação', 'relatorios'],
+       ['#/alertas', 'Alertas', 'alertas'], ['#/rotina/' + st.perfil.escritorio_id, 'Rotina automática', 'rotina']];
   st.itensMenu = itens;
   const estadoPc = p => !pcOnline(p) ? 'offline' : p.verificacao_desde ? 'verificação' :
     m.exes.some(x => x.status === 'rodando' && x.pc_id === p.id) ? 'em andamento' : 'livre';
@@ -228,13 +258,40 @@ async function layout(vez, ativo, conteudo) {
         <div class="d">${v.total ? `${v.feitas} de ${v.total} ${v.total === 1 ? 'empresa terminada' : 'empresas terminadas'}` : 'Aguardando dados da execução'}${v.aguardandoOrganizador ? ` · ${v.aguardandoOrganizador} ${v.aguardandoOrganizador === 1 ? 'download aguarda' : 'downloads aguardam'} o Organizador` : ''}${v.dfFila ? ` · DF: ${v.dfFila} na fila do Agênci@Net` : ''}${v.ult ? ` · última novidade ${haQuanto(v.ult.atualizado_em)}${v.ult.mensagem ? ': ' + h(v.ult.mensagem) : ''}` : ''}</div>
         ${orientacao ? `<div class="d"><b>${orientacao}</b></div>` : ''}
         <div class="pb"><span style="width:${v.total ? Math.round(v.feitas / v.total * 100) : 3}%"></span></div></div>
-        <a class="btn s lk" href="#/rotina/${v.exe.escritorio_id}?execucao=${encodeURIComponent(v.exe.id)}">Ver detalhes</a></div>`; }).join('');
+        <div style="display:flex;gap:8px;flex-wrap:wrap"><a class="btn s lk" href="#/rotina/${v.exe.escritorio_id}?execucao=${encodeURIComponent(v.exe.id)}">Ver detalhes</a><button type="button" class="btn s del-o" data-cancelar-exe="${v.exe.id}" data-nome="${h(v.exe.escritorios?.nome || '')}" title="Cancela só este pedido">Cancelar</button></div></div>`; }).join('');
   const grupos = {};
   for (const x of fila) { const k = x.escritorio_id + '|' + x.pc_id; (grupos[k] = grupos[k] || { x, n: 0 }).n++; }
   const faixaFila = fila.length ? `<div class="sub">Na fila: ${Object.values(grupos).map(({ x, n }) => {
     const pc = pcPorId(x.pc_id);
     return `${h(x.escritorios?.nome || '')} aguardando ${h(pc?.nome || 'o computador')}${pc && !pcOnline(pc) ? ' (offline)' : ''}${n > 1 ? ` (${n} pedidos)` : ''}`;
   }).join(' · ')}</div>` : '';
+  const faixas = parados.map(p => `<div class="card faixa-err"><b>${h(p.nome)} parou na verificação "Confirme que é humano".</b> Entre por acesso remoto nele e clique na caixinha da aba da Sefaz; o download continua sozinho.</div>`).join('') + faixaVivo + faixaFila;
+  return { lado, faixas };
+}
+document.addEventListener('click', async ev => {
+  const bt = ev.target.closest('[data-cancelar-exe]'); if (!bt) return;
+  if (!await confirmar('Cancelar este pedido?', `${bt.dataset.nome}: o computador para em até 1 minuto. Se estiver desligado, não retoma quando ligar. O que já foi importado continua guardado.`, 'Sim, cancelar pedido')) return;
+  const id = bt.dataset.cancelarExe;
+  try {
+    await q(sb.from('execucoes').update({ status: 'falhou', finalizada_em: new Date().toISOString() }).eq('id', id).in('status', ['pendente', 'aguardando_pc', 'rodando']));
+    await q(sb.from('downloads').update({ status: 'erro', mensagem: 'Cancelado pelo painel' }).eq('execucao_id', id).in('status', ['fila', 'processando']));
+  } catch (_) { return; }
+  toast('Pedido cancelado.'); limparCache();
+  if (st.reexibir) atualizarSozinho(true); else renovarFaixas().catch(() => {});
+});
+// Telas com formulário (rotina, cadastro) não se redesenham: nelas só o menu e as faixas se atualizam.
+async function renovarFaixas() {
+  atualizouEm = Date.now();
+  if (!await renovarMenu() || st.reexibir || !$('#faixas')) return;
+  const { lado, faixas } = partesDoMenu(await st.menuP, st.ativo);
+  $('#side').innerHTML = lado; $('#faixas').innerHTML = faixas; $('#sair').onclick = async () => { await sb.auth.signOut(); };
+}
+
+async function layout(vez, ativo, conteudo) {
+  const m = await carregarMenu();
+  if (vez !== st.vez) throw CANCELADA;
+  clearTimeout(st.espera); st.desenhouEm = Date.now(); st.ativo = ativo;
+  const { lado, faixas } = partesDoMenu(m, ativo);
   const topo = `<div class="topbar">
         <button type="button" class="btn menu-btn" id="menu" aria-label="Abrir menu">☰</button>
         <button type="button" class="busca" id="abrirBusca" title="Buscar em todo o painel (Ctrl K)">${ic('M21 21l-4.3-4.3M11 18a7 7 0 100-14 7 7 0 000 14z')}<span>Buscar empresa, CNPJ, IE, escritório ou tela…</span><kbd>Ctrl K</kbd></button>
@@ -245,8 +302,7 @@ async function layout(vez, ativo, conteudo) {
   if (!root.querySelector('.app')) root.innerHTML = '<div class="app"><aside class="side" id="side"></aside><main></main></div>';
   $('#side').innerHTML = lado;
   root.querySelector('main').innerHTML = `${topo}
-      ${parados.map(p => `<div class="card faixa-err"><b>${h(p.nome)} parou na verificação "Confirme que é humano".</b> Entre por acesso remoto nele e clique na caixinha da aba da Sefaz; o download continua sozinho.</div>`).join('')}
-      ${faixaVivo}${faixaFila}
+      <div id="faixas" style="display:contents">${faixas}</div>
       ${conteudo}`;
   $('#sair').onclick = async () => { await sb.auth.signOut(); };
   $('#menu').onclick = () => $('#side').classList.toggle('open');
@@ -272,13 +328,32 @@ async function atualizarSozinho(forcar = false) {
   if (!st.reexibir || !st.session) return;
   if (!forcar && (document.hidden || document.querySelector('.modal-fundo') || Date.now() - mexeuEm < 10000 || root.querySelector('details[open]'))) return;
   atualizouEm = Date.now();
+  const chaves = [...st.cache].filter(([, c]) => c.vez === st.vez);
+  if (!forcar && chaves.length) {   // busca de novo o que a tela usa e só redesenha se algo mudou (ou a cada 3 min, por causa dos "há X min")
+    const vez = st.vez;
+    const mudou = await Promise.all([renovarMenu(), ...chaves.map(([k, c]) => renovar(k, c))]);
+    if (vez !== st.vez) return;
+    if (mudou.some(Boolean) || Date.now() - (st.desenhouEm || 0) > 180e3) return redesenhar();
+    const rel = $('#vivo span'); if (rel) rel.textContent = 'Ao vivo · ' + new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
+    return;
+  }
   limparCache(); carregarMenu(true);
   st.quieto = !forcar;
   try { await st.reexibir(); } catch (e) { if (e !== CANCELADA) console.error(e); } finally { st.quieto = false; }
 }
+// Redesenha a tela aberta com os dados já renovados. Espera se a pessoa está digitando ou com uma janela aberta.
+function redesenhar() {
+  clearTimeout(st.redesenho);
+  st.redesenho = setTimeout(async () => {
+    if (!st.reexibir || !st.session) return;
+    const campo = document.activeElement?.matches?.('main input:not([type=checkbox]),main select,main textarea') && Date.now() - mexeuEm < 10000;
+    if (campo || document.querySelector('.modal-fundo') || root.querySelector('details[open]')) { st.redesenho = setTimeout(redesenhar, 3000); return; }
+    st.quieto = true;
+    try { await st.reexibir(); } catch (e) { if (e !== CANCELADA) console.error(e); } finally { st.quieto = false; }
+  }, 80);
+}
 setInterval(() => {
-  const andando = /Baixando|Na fila/.test(root.textContent || '');
-  if (Date.now() - atualizouEm >= (andando ? 10000 : 30000)) atualizarSozinho();
+  if (Date.now() - atualizouEm >= (st.andando || st.nacAndando ? 10000 : 30000)) { if (st.reexibir) atualizarSozinho(); else if (st.session && !document.hidden) renovarFaixas().catch(() => {}); }
 }, 10000);
 document.addEventListener('visibilitychange', () => { if (!document.hidden && Date.now() - (st.menuEm || 0) > 30000) atualizarSozinho(); });
 
@@ -352,11 +427,11 @@ function abrirAjuda() {
   fundo.innerHTML = `<div class="card modal" role="dialog" aria-modal="true" style="max-width:560px"><h2 style="font-size:18px">Como usar o painel</h2>
     <div class="ajuda">
       <p><b>Buscar:</b> aperte <kbd>Ctrl</kbd> + <kbd>K</kbd> (ou <kbd>/</kbd>) em qualquer tela e digite o nome, o código, o CNPJ ou a IE da empresa.</p>
-      <p><b>Ao vivo:</b> Painel geral, escritório, entregas e alertas se atualizam sozinhos a cada 30 segundos. Clique em "Ao vivo" para atualizar na hora.</p>
+      <p><b>Ao vivo:</b> Painel geral, importação, atividades e alertas se atualizam sozinhos a cada 30 segundos. Clique em "Ao vivo" para atualizar na hora.</p>
       <p><b>Cartões:</b> clique num cartão de número para abrir a lista só com aquelas empresas.</p>
-      <p><b>Cores do download:</b> <span class="pill ok">OK</span> ZIP na pasta · <span class="pill pe">Na fila</span> pedido feito, esperando · <span class="pill pe">Atenção</span> um lado veio sem notas · <span class="pill er">Erro</span> precisa refazer · <span class="pill na">Não baixado</span> ainda não pedido.</p>
-      <p><b>Entregas:</b> clique no quadradinho da obrigação para trocar: Pendente → OK → N/A → Atraso. Impt. NFs se marca sozinha pelo download.</p>
-      <p><b>Várias empresas:</b> marque as caixinhas na tela do escritório para baixar, marcar entrega ou exportar só as escolhidas.</p>
+      <p><b>Cores do download:</b> <span class="pill ok">OK</span> nota importada · <span class="pill pe">Na fila</span> pedido feito, esperando · <span class="pill pe">Atenção</span> um lado veio sem notas · <span class="pill er">Erro</span> precisa refazer · <span class="pill na">Não baixado</span> ainda não pedido.</p>
+      <p><b>Atividades mensais:</b> clique no quadradinho da obrigação para trocar: Pendente → OK → N/A → Atraso. Impt. Sefaz e Impt. Portal se marcam sozinhas pela importação.</p>
+      <p><b>Várias empresas:</b> marque as caixinhas na Importação para baixar ou exportar só as escolhidas, e nas Atividades mensais para marcar todas de uma vez.</p>
       <p><b>Tabelas:</b> clique no título de uma coluna para ordenar; clique de novo para inverter.</p>
     </div>
     <div style="display:flex;justify-content:flex-end"><button type="button" class="btn p" id="mok">Entendi</button></div></div>`;
@@ -385,13 +460,16 @@ function ligarAlertas(depois) {
     carregarMenu(true); depois();
   });
   $$('[data-acao]').forEach(bt => bt.onclick = async () => {
-    if (bt.dataset.acao === 'atualizar_senha') return go('#/acesso?esc=' + bt.dataset.esc + '&cont=padrao');
-    await pedirExecucao(bt.dataset.esc);
+    if (bt.dataset.acao === 'atualizar_senha') return go('#/importacao?esc=' + bt.dataset.esc + '&aba=config');
+    if (['certificado_a1', 'google_drive'].includes(bt.dataset.acao)) return go('#/importacao?fonte=portal&esc=' + bt.dataset.esc + '&aba=config');
+    if (bt.dataset.acao === 'ver_notas') { if (bt.dataset.comp) st.comp = bt.dataset.comp + '-01'; return go('#/importacao?fonte=portal&esc=' + bt.dataset.esc); }
+    if (bt.dataset.acao === 'tentar_de_novo') { if (!await baixarTodas(bt.dataset.esc, true)) return; }
+    else await pedirExecucao(bt.dataset.esc);
     await q(sb.from('alertas').update({ resolvido_em: new Date().toISOString(), resolvido_por: st.session.user.id }).eq('id', bt.dataset.id));
     carregarMenu(true); depois();
   });
 }
-const ACAO_ALERTA = { atualizar_senha: 'Atualizar senha', tentar_de_novo: 'Tentar de novo', baixar_novas: 'Baixar as novas' };
+const ACAO_ALERTA = { atualizar_senha: 'Atualizar senha', tentar_de_novo: 'Tentar de novo', baixar_novas: 'Baixar as novas', certificado_a1: 'Ver certificado', google_drive: 'Conectar de novo', ver_notas: 'Ver notas' };
 
 // ---------- ordenar tabelas clicando no título da coluna ----------
 // Vale para toda tabela do painel (menos as agrupadas, como a Visão de entregas). Clicar de novo inverte.
@@ -487,35 +565,71 @@ function telaNovaSenha() {
 // ---------- dados comuns ----------
 // Os dados de uma tela ficam guardados por 20 s: trocar de aba, filtrar ou voltar não busca tudo de novo.
 // Qualquer gravação (empresa, escritório, pedido de download) limpa o que estava guardado.
-const limparCache = () => st.cache.clear();
-function carregarBase(escritorioId) {
-  const k = (escritorioId || '*') + '|' + st.comp, c = st.cache.get(k);
-  if (c && Date.now() - c.em < 20000) return c.p;
-  const p = buscarBase(escritorioId);
-  st.cache.set(k, { em: Date.now(), p });
-  p.catch(() => st.cache.delete(k));
+function limparCache() { st.cache.clear(); st.partes.clear(); }
+// Dados das telas. Até 20 s: usa o que tem. Até 10 min: mostra o que tem na hora, busca de novo por trás e redesenha se mudou
+// (só nas telas que se redesenham sozinhas: st.reexibir). Mais que isso, ou depois de gravar algo: busca e espera.
+function guardado(k, buscar, txt = JSON.stringify) {
+  const c = st.cache.get(k), idade = c ? Date.now() - c.em : Infinity;
+  if (c) c.vez = st.vez;
+  if (idade < 20e3) return c.p;
+  if (c?.t !== undefined && idade < 600e3 && st.reexibir) { renovar(k, c).then(mudou => mudou && redesenhar()); return c.p; }
+  const n = { em: Date.now(), p: buscar(), buscar, txt, vez: st.vez };
+  st.cache.set(k, n);
+  n.p.then(v => { n.t = txt(v); }, () => { if (st.cache.get(k) === n) st.cache.delete(k); });
+  return n.p;
+}
+// Busca de novo. Devolve true se veio diferente. Se falhar, fica com o que tinha.
+function renovar(k, c) {
+  return c.nova ??= c.buscar().then(v => {
+    if (st.cache.get(k) !== c) return false;   // alguém gravou no meio: a próxima tela busca de novo
+    const t = c.txt(v), mudou = t !== c.t;
+    Object.assign(c, { em: Date.now(), t, ...(mudou && { p: Promise.resolve(v) }) });
+    return mudou;
+  }).catch(() => false).finally(() => { c.nova = null; });
+}
+// Cadastro (escritórios e empresas) muda pouco: na atualização automática vale 1 min.
+function parte(k, buscar) {
+  const c = st.partes.get(k);
+  if (c && Date.now() - c.em < 60e3) return c.p;
+  const p = buscar(); st.partes.set(k, { em: Date.now(), p });
+  p.catch(() => st.partes.delete(k));
   return p;
 }
-async function buscarBase(escritorioId) {
+function carregarBase(escritorioId) {
+  const comp = st.comp;
+  return guardado('base|' + (escritorioId || '*') + '|' + comp, () => buscarBase(escritorioId, comp));
+}
+// Situação do Portal Nacional na competência, por empresa habilitada: ok, semmov ou pendente. Se falhar, o resto do painel segue.
+async function resumoNacional(comp) {
+  const mapa = {};
+  for (let de = 0; ; de += 1000) {
+    const { data, error } = await sb.rpc('nacional_resumo', { p_competencia: comp }).order('empresa_id').range(de, de + 999);
+    if (error) { console.error(error); return mapa; }
+    for (const x of data) mapa[x.empresa_id] = x.status;
+    if (data.length < 1000) return mapa;
+  }
+}
+async function buscarBase(escritorioId, comp) {
   const doEsc = c => escritorioId ? c.eq('escritorio_id', escritorioId) : c;
   const emp = () => doEsc(sb.from('empresas').select('*').eq('ativa', true)).order('razao_social').order('id');
-  const dl = () => doEsc(sb.from('downloads').select('empresa_id,tipo,status,qtd_notas,mensagem,atualizado_em').eq('competencia', st.comp)).order('atualizado_em').order('id');
-  const [escritorios, empresas, downloads, entregas] = await Promise.all([
-    q(sb.from('escritorios').select('*').order('nome')),
-    todos(emp), todos(dl),
-    todos(() => sb.from('entregas').select('empresa_id,obrigacao,status').eq('competencia', st.comp).order('empresa_id').order('obrigacao')),
+  const dl = () => doEsc(sb.from('downloads').select('empresa_id,tipo,status,qtd_notas,mensagem,atualizado_em,guardado_em,drive_em,drive_erro').eq('competencia', comp)).order('atualizado_em').order('id');
+  const [escritorios, empresas, downloads, entregas, nacional] = await Promise.all([
+    parte('escs', () => q(sb.from('escritorios').select('*').order('nome'))),
+    parte('emps|' + (escritorioId || '*'), () => todos(emp)), todos(dl),
+    todos(() => sb.from('entregas').select('empresa_id,obrigacao,status').eq('competencia', comp).order('empresa_id').order('obrigacao')),
+    resumoNacional(comp),
   ]);
   // último download de cada empresa/tipo
   const dlMap = {};
   for (const d of downloads) dlMap[d.empresa_id + d.tipo] = d;
   const entMap = {};
   for (const e of entregas) entMap[e.empresa_id + e.obrigacao] = e.status;
-  return { escritorios, empresas, dlMap, entMap };
+  return { escritorios, empresas, dlMap, entMap, nacional };
 }
 // Sem movimento: o download da competência terminou sem notas.
 const semMov = (b, emp, tipo) => { const d = b.dlMap[emp.id + tipo]; return !!d && (d.status === 'sem_notas' || (d.status === 'concluido' && !d.qtd_notas)); };
 const semMovTudo = (b, emp) => { const t = ['entrada', 'saida'].filter(x => emp['baixar_' + x]); return !!t.length && t.every(x => semMov(b, emp, x)); };
-// Impt. NFs automática (enquanto ninguém marcou na mão), pelo download da competência:
+// Impt. Sefaz automática (enquanto ninguém marcou na mão), pelo download da competência:
 //   entrada e saída sem notas → "Sem mov."; download confirmado com notas em pelo menos um lado → OK;
 //   algum lado com erro, na fila ou ainda não baixado → Pend.
 function statusImpt(b, emp) {
@@ -523,17 +637,44 @@ function statusImpt(b, emp) {
   if (!lados.length || lados.some(d => !d || !['concluido', 'sem_notas'].includes(d.status))) return 'pendente';
   return semMovTudo(b, emp) ? 'semmov' : 'ok';
 }
-const statusEnt = (b, emp, ob) => b.entMap[emp.id + ob] || (!emp.obrigacoes.includes(ob) ? 'na' : ob === 'impt_nfs' ? statusImpt(b, emp) : 'pendente');
+const ehDF = e => String(e.uf || '').toUpperCase() === 'DF';
+const baixaSefaz = e => !!e.ie || ehDF(e);   // sem IE (só serviço) não tem nota na Sefaz; o DF baixa pelo CNPJ
+const temOb = (b, emp, ob) => ob === 'impt_nacional' ? emp.id in b.nacional : emp.obrigacoes.includes(ob) && (ob !== 'impt_nfs' || baixaSefaz(emp));
+const statusEnt = (b, emp, ob) => b.entMap[emp.id + ob] || (!temOb(b, emp, ob) ? 'na' : ob === 'impt_nfs' ? statusImpt(b, emp) : ob === 'impt_nacional' ? b.nacional[emp.id] : 'pendente');
 function statusDownload(b, emp) {
   if (!emp.ie && String(emp.uf || '').toUpperCase() !== 'DF') return ['na', 'Sem IE'];   // DF baixa pelo CNPJ, não tem IE
   const e = b.dlMap[emp.id + 'entrada'], s = b.dlMap[emp.id + 'saida'];
   const lista = [emp.baixar_entrada && e, emp.baixar_saida && s].filter(x => x !== false);
   if (!lista.length) return ['na', 'Desligado'];
+  if (lista.some(x => x?.status === 'erro')) return ['er', 'Erro'];
   if (lista.some(x => !x)) return ['na', 'Não baixado'];
-  if (lista.some(x => x.status === 'erro')) return ['er', 'Erro'];
   if (lista.some(x => ['fila', 'processando'].includes(x.status))) return ['pe', 'Na fila'];
   if (lista.some(x => x.status === 'sem_notas')) return ['pe', 'Atenção'];
   return ['ok', 'OK'];
+}
+// Falta importar da Sefaz neste mês? Em Goiás só vale o que já está no site (extensão 3.15.0); o DF continua indo para a pasta.
+const faltaSefaz = (b, e) => baixaSefaz(e) && ['entrada', 'saida'].some(t => { const d = b.dlMap[e.id + t];
+  return e['baixar_' + t] && !(d && (d.status === 'sem_notas' || d.status === 'concluido' && (ehDF(e) || d.guardado_em))); });
+const ieOuCnpj = e => e.ie || String(e.cnpj || '').replace(/\D/g, '');
+// "Baixar todas": se parte do mês já foi importada, pergunta se continua de onde parou ou refaz tudo.
+async function baixarTodas(escId, soContinuar = false) {
+  limparCache(); const b = await carregarBase(escId), lista = b.empresas.filter(e => baixaSefaz(e) && (e.baixar_entrada || e.baixar_saida)), falta = lista.filter(e => faltaSefaz(b, e));
+  let modo = falta.length === lista.length ? 'tudo' : 'continuar';
+  if (!soContinuar && falta.length < lista.length) modo = await new Promise(ok => {
+    const fundo = document.createElement('div'); fundo.className = 'modal-fundo';
+    fundo.innerHTML = `<div class="card modal" role="dialog" aria-modal="true"><h2 style="font-size:18px">${falta.length ? 'Continuar de onde parou?' : 'Este mês já foi importado'}</h2>
+      <div class="sub">${compNome(st.comp)}: ${n(lista.length - falta.length)} de ${n(lista.length)} empresas já importadas${falta.length ? `. Faltam ${n(falta.length)}.` : '. Baixar de novo busca tudo outra vez, com o que entrou depois.'}</div>
+      <div style="display:flex;gap:10px;justify-content:flex-end;flex-wrap:wrap"><button type="button" class="btn" data-m="">Cancelar</button><button type="button" class="btn ${falta.length ? '' : 'p'}" data-m="tudo">Baixar todas de novo</button>${falta.length ? `<button type="button" class="btn p" data-m="continuar">Continuar (${falta.length})</button>` : ''}</div></div>`;
+    document.body.appendChild(fundo);
+    const fechar = v => { fundo.remove(); ok(v); };
+    fundo.querySelectorAll('[data-m]').forEach(x => x.onclick = () => fechar(x.dataset.m));
+    fundo.onclick = e => { if (e.target === fundo) fechar(''); }; fundo.onkeydown = e => { if (e.key === 'Escape') fechar(''); };
+    fundo.querySelector('.btn.p').focus();
+  });
+  if (!modo) return false;
+  if (modo === 'continuar' && !falta.length) { toast('Não falta nenhuma empresa neste mês.'); return false; }
+  await pedirExecucao(escId, modo === 'continuar' ? falta.map(ieOuCnpj).join(',') : null);
+  return true;
 }
 const qtd = (b, emp, tipo) => { const d = b.dlMap[emp.id + tipo]; return d && d.status !== 'erro' ? (d.qtd_notas ?? 0) : null; };
 
@@ -653,12 +794,12 @@ function animarNumeros() {
 const dica = t => `<span class="q" tabindex="0" data-dica="${h(t)}">?</span>`;
 async function telaPainel() {
   const vez = ++st.vez;
-  if (!eAdmin()) return go('#/escritorio/' + st.perfil.escritorio_id);
+  if (!eAdmin()) return go('#/importacao');
   st.reexibir = telaPainel;
   const [b, alertas, creds] = await Promise.all([
     carregarBase(),
-    q(sb.from('alertas').select('*, escritorios(nome), empresas(razao_social)').is('resolvido_em', null).order('criado_em', { ascending: false }).limit(6)),
-    q(sb.from('credenciais_sefaz').select('escritorio_id,situacao')),
+    guardado('alertas6', () => q(sb.from('alertas').select('*, escritorios(nome), empresas(razao_social)').is('resolvido_em', null).order('criado_em', { ascending: false }).limit(6))),
+    guardado('creds', () => q(sb.from('credenciais_sefaz').select('escritorio_id,situacao'))),
   ]);
   const sit = Object.fromEntries(creds.map(c => [c.escritorio_id, c.situacao]));
   let totE = 0, totS = 0;
@@ -693,15 +834,15 @@ async function telaPainel() {
         extra: `<svg class="ring" width="54" height="54" aria-hidden="true"><circle cx="27" cy="27" r="22" fill="none" stroke="var(--line)" stroke-width="7"/><circle class="arco" cx="27" cy="27" r="22" fill="none" stroke="var(--ok)" stroke-width="7" stroke-linecap="round" stroke-dasharray="${arco.toFixed(1)} ${C.toFixed(1)}" transform="rotate(-90 27 27)"/></svg>` })}
       ${kpi({ ico: 'notas', cor: 'az', l: 'Notas baixadas', v: totE + totS, sub: `<span class="duo"><i class="le"></i>${n(totE)} entrada <i class="ls"></i>${n(totS)} saída</span>`,
         extra: `<div class="kbar duo"><span class="le" style="width:${pct(totE, totE + totS)}%"></span><span class="ls" style="width:${pct(totS, totE + totS)}%"></span></div>` })}
-      ${kpi({ ico: 'ok', cor: b.empresas.length && T.emDia === b.empresas.length ? 'vd' : 'am', l: 'Entregas em dia', v: T.emDia, de: 'de ' + b.empresas.length, href: '#/entregas?mostrar=pendencia', d: 'Empresas sem nenhuma obrigação pendente ou atrasada nesta competência.',
+      ${kpi({ ico: 'ok', cor: b.empresas.length && T.emDia === b.empresas.length ? 'vd' : 'am', l: 'Atividades em dia', v: T.emDia, de: 'de ' + b.empresas.length, href: '#/entregas?mostrar=pendencia', d: 'Empresas sem nenhuma obrigação pendente ou atrasada nesta competência.',
         sub: b.empresas.length - T.emDia ? `${b.empresas.length - T.emDia} com pendência` : 'tudo em dia', pct: pct(T.emDia, b.empresas.length) })}
       ${kpi({ ico: 'erro', cor: T.erro ? 'vm' : 'vd', l: 'Empresas com erro', v: T.erro, href: '#/entregas?mostrar=erro', sub: T.erro ? 'precisam refazer' : 'nenhum erro', pct: T.erro ? pct(T.erro, T.base) : null })}
     </section>
     <section class="cols" style="grid-template-columns:2.9fr 1fr">
       <div class="card tbl-wrap">
         <div class="pad" style="padding-bottom:8px;display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap"><h2>Escritórios</h2><div class="leg"><i class="g"></i>ok <i class="y"></i>na fila <i class="r"></i>erro <i class="z"></i>não baixado</div></div>
-        ${porEsc.length ? `<table class="tbl"><thead><tr><th>Escritório</th><th class="c">Empresas</th><th>Downloads</th><th>Entregas</th><th data-nosort></th></tr></thead><tbody>
-        ${porEsc.map(r => `<tr class="click" data-href="#/escritorio/${r.es.id}"><td><a href="#/escritorio/${r.es.id}" style="font-weight:600">${h(r.es.nome)}</a><div class="sub">Sefaz: ${{ ok: 'funcionando', recusada: 'senha recusada', erro: 'erro', nao_testado: 'não testado' }[sit[r.es.id]] || 'não cadastrado'}</div></td>
+        ${porEsc.length ? `<table class="tbl"><thead><tr><th>Escritório</th><th class="c">Empresas</th><th>Downloads</th><th>Atividades</th><th data-nosort></th></tr></thead><tbody>
+        ${porEsc.map(r => `<tr class="click" data-href="#/importacao?esc=${r.es.id}"><td><a href="#/importacao?esc=${r.es.id}" style="font-weight:600">${h(r.es.nome)}</a><div class="sub">Sefaz: ${{ ok: 'funcionando', recusada: 'senha recusada', erro: 'erro', nao_testado: 'não testado' }[sit[r.es.id]] || 'não cadastrado'}</div></td>
           <td class="c" title="${n(r.ne)} notas de entrada · ${n(r.ns)} de saída">${r.emps.length}</td>
           <td data-ord="${r.erro * 1e6 + r.fila * 1e3 + r.nao}"><div class="seg3" style="width:120px" title="${r.ok} ok · ${r.fila} na fila · ${r.erro} com erro · ${r.nao} não baixado"><b class="g" style="width:${pct(r.ok, r.base)}%"></b><b class="y" style="width:${pct(r.fila, r.base)}%"></b><b class="r" style="width:${pct(r.erro, r.base)}%"></b></div><div class="leg">${[[r.ok, 'ok'], [r.fila, 'na fila'], [r.erro, 'erro'], [r.nao, 'não baixado']].filter(x => x[0]).map(x => x.join(' ')).join(' · ') || 'nenhuma empresa com IE'}</div></td>
           <td data-ord="${pct(r.emDia, r.emps.length)}"><span class="bar" style="width:56px"><span style="width:${pct(r.emDia, r.emps.length)}%"></span></span> ${r.emDia} de ${r.emps.length}</td>
@@ -712,7 +853,7 @@ async function telaPainel() {
         <h2>O que precisa de você</h2>
         ${alertas.length ? alertas.map(a => `<div style="display:flex;gap:10px;align-items:flex-start"><span class="pill ${TIPO[a.tipo][0]}">${TIPO[a.tipo][1]}</span>
           <div style="font-size:14px;min-width:0"><b>${h(a.escritorios?.nome || '')}</b> · ${h(a.titulo)}<div class="d">${h([a.empresas?.razao_social, a.detalhe].filter(Boolean).join(' · '))}</div>
-          <div class="acts" style="justify-content:flex-start;margin-top:6px">${a.acao && ACAO_ALERTA[a.acao] ? `<button type="button" class="btn s p" data-acao="${a.acao}" data-esc="${a.escritorio_id}" data-id="${a.id}">${ACAO_ALERTA[a.acao]}</button>` : ''}<button type="button" class="btn s" data-resolver="${a.id}">Resolvido</button></div></div></div>`).join('') : '<div class="sub">Nada pendente. Nenhum alerta aberto.</div>'}
+          <div class="acts" style="justify-content:flex-start;margin-top:6px">${a.acao && ACAO_ALERTA[a.acao] ? `<button type="button" class="btn s p" data-acao="${a.acao}" data-comp="${h(a.competencia || '')}" data-esc="${a.escritorio_id}" data-id="${a.id}">${ACAO_ALERTA[a.acao]}</button>` : ''}<button type="button" class="btn s" data-resolver="${a.id}">Resolvido</button></div></div></div>`).join('') : '<div class="sub">Nada pendente. Nenhum alerta aberto.</div>'}
         <a href="#/alertas" style="font-size:14px;font-weight:600">Ver todos os alertas</a>
       </div>
     </section>`);
@@ -724,13 +865,14 @@ async function telaPainel() {
   });
   $$('[data-baixar-esc]').forEach(bt => bt.onclick = async () => {
     const r = porEsc.find(x => x.es.id === bt.dataset.baixarEsc);
-    if (!await confirmar(`Baixar ${r.es.nome}?`, `Pede as notas de ${compNome(st.comp)} de todas as ${r.base} empresas com IE deste escritório.`, 'Baixar agora', 'p')) return;
-    await pedirExecucao(r.es.id); telaPainel();
+    if (!r.ok && !await confirmar(`Baixar ${r.es.nome}?`, `Pede as notas de ${compNome(st.comp)} de todas as ${r.base} empresas com IE deste escritório.`, 'Baixar agora', 'p')) return;
+    if (await baixarTodas(r.es.id)) telaPainel();
   });
   ligarAlertas(telaPainel);
 }
 
 // ---------- visão de entregas ----------
+const selAtiv = new Set();   // empresas marcadas nas Atividades mensais
 async function telaEntregas(filtro = { esc: '', mostrar: 'todas', busca: '' }) {
   const vez = ++st.vez;
   st.reexibir = () => telaEntregas(filtro);
@@ -768,29 +910,27 @@ async function telaEntregas(filtro = { esc: '', mostrar: 'todas', busca: '' }) {
     const emps = todas.filter(visivel);
     if (!emps.length) return '';
     const emDia = todas.filter(e => OBRIG.every(([k]) => !['pendente', 'atrasado'].includes(statusEnt(b, e, k)))).length;
-    return `<tr class="grp"><td colspan="4">${h(es.nome)} · ${todas.length} empresas</td><td colspan="${OBRIG.length}" style="text-align:right"><span class="bar"><span style="width:${todas.length ? Math.round(emDia / todas.length * 100) : 0}%"></span></span> ${emDia} de ${todas.length} em dia</td></tr>` +
+    return `<tr class="grp"><td colspan="3">${h(es.nome)} · ${todas.length} empresas</td><td colspan="${OBRIG.length}" style="text-align:right"><span class="bar"><span style="width:${todas.length ? Math.round(emDia / todas.length * 100) : 0}%"></span></span> ${emDia} de ${todas.length} em dia</td></tr>` +
       emps.map(e => {
-        const [dc, dl] = statusDownload(b, e);
-        const qe = qtd(b, e, 'entrada'), qs = qtd(b, e, 'saida');
-        return `<tr><td><a href="#/empresa/${e.id}">${h(e.razao_social)}</a></td><td>${REGIMES[e.regime] || '—'}</td>
-          <td class="c">${qe == null && qs == null ? '—' : `${qe ?? '—'} / ${qs ?? '—'}`}</td><td class="c"><span class="pill ${dc}">${dl}</span></td>
+        return `<tr><td class="chk-col"><input type="checkbox" data-atv="${e.id}" aria-label="Selecionar ${h(e.razao_social)}" ${selAtiv.has(e.id) ? 'checked' : ''}></td><td><a href="#/empresa/${e.id}">${h(e.razao_social)}</a></td><td>${REGIMES[e.regime] || '—'}</td>
           ${OBRIG.map(([k]) => { const s = statusEnt(b, e, k); return `<td class="c"><button type="button" class="s ${ST_ENT[s][0]}" data-emp="${e.id}" data-ob="${k}" data-st="${s}" title="Clique para mudar">${ST_ENT[s][1]}</button></td>`; }).join('')}</tr>`;
       }).join('');
   }).join('');
   await layout(vez, 'entregas', `
     <div class="top">
-      <div><div class="sub">${eAdmin() ? 'Todas as empresas de todos os escritórios' : 'Empresas do seu escritório'}</div><h1>Visão geral de entregas</h1></div>
+      <div><div class="sub">${eAdmin() ? 'Todas as empresas de todos os escritórios' : 'Empresas do seu escritório'}</div><h1>Atividades mensais</h1></div>
       <button type="button" class="btn" id="exportar">Exportar Excel</button>
     </div>
     <section class="kpis" id="kpis">${kpisHtml()}</section>
     <div class="filters">
       <label class="f">Competência<select id="comp">${compOpcoes()}</select></label>
       ${eAdmin() ? `<label class="f">Escritório<select id="fesc"><option value="">Todos</option>${b.escritorios.map(e => `<option value="${e.id}" ${e.id === filtro.esc ? 'selected' : ''}>${h(e.nome)}</option>`).join('')}</select></label>` : ''}
-      <label class="f">Mostrar<select id="fmos"><option value="todas">Todas as empresas</option><option value="pendencia" ${filtro.mostrar === 'pendencia' ? 'selected' : ''}>Só com pendência</option><option value="erro" ${filtro.mostrar === 'erro' ? 'selected' : ''}>Só com erro no download</option><option value="falta" ${filtro.mostrar === 'falta' ? 'selected' : ''}>Download ainda não concluído</option><option value="semmov_entrada" ${filtro.mostrar === 'semmov_entrada' ? 'selected' : ''}>Sem movimento na entrada</option><option value="semmov_saida" ${filtro.mostrar === 'semmov_saida' ? 'selected' : ''}>Sem movimento na saída</option>${OBRIG.map(([k, l]) => `<option value="ob:${k}" ${filtro.mostrar === 'ob:' + k ? 'selected' : ''}>Pendentes de ${l}</option>`).join('')}</select></label>
+      <label class="f">Mostrar<select id="fmos"><option value="todas">Todas as empresas</option><option value="pendencia" ${filtro.mostrar === 'pendencia' ? 'selected' : ''}>Só com pendência</option><option value="erro" ${filtro.mostrar === 'erro' ? 'selected' : ''}>Só com erro na importação da Sefaz</option><option value="falta" ${filtro.mostrar === 'falta' ? 'selected' : ''}>Importação da Sefaz não concluída</option><option value="semmov_entrada" ${filtro.mostrar === 'semmov_entrada' ? 'selected' : ''}>Sem movimento na entrada</option><option value="semmov_saida" ${filtro.mostrar === 'semmov_saida' ? 'selected' : ''}>Sem movimento na saída</option>${OBRIG.map(([k, l]) => `<option value="ob:${k}" ${filtro.mostrar === 'ob:' + k ? 'selected' : ''}>Pendentes de ${l}</option>`).join('')}</select></label>
       <label class="f">Buscar<input id="fbus" type="text" placeholder="Empresa, CNPJ ou IE" value="${h(filtro.busca)}" style="width:240px"></label>
     </div>
-    <div class="card tbl-wrap">${linhas ? `<table class="tbl" id="tab"><thead><tr><th>Escritório / Empresa</th><th>Regime</th><th class="c">Notas E / S</th><th class="c">Download</th>${OBRIG.map(([, l]) => `<th class="c">${l}</th>`).join('')}</tr></thead><tbody>${linhas}</tbody></table>` : '<div class="empty">Nenhuma empresa para mostrar.</div>'}</div>
-    <div class="sub">Clique num status para trocar: Pendente → OK → N/A → Atraso. Impt. NFs se marca sozinha pelo download: OK = notas baixadas; "Sem mov." = sem notas na entrada e na saída; Pend. = erro ou download ainda não confirmado. Clique num card para ver só as pendentes dele; clique de novo para ver todas.</div>`);
+    <div class="selbar card" id="atvBar" hidden><span id="atvQtd"></span><button type="button" class="btn s p" id="atvMarcar">Marcar atividade</button><button type="button" class="btn s" id="atvLimpar">Limpar</button></div>
+    <div class="card tbl-wrap">${linhas ? `<table class="tbl" id="tab"><thead><tr><th class="chk-col" data-nosort><input type="checkbox" id="atvTodas" aria-label="Selecionar todas"></th><th>Escritório / Empresa</th><th>Regime</th>${OBRIG.map(([, l]) => `<th class="c">${l}</th>`).join('')}</tr></thead><tbody>${linhas}</tbody></table>` : '<div class="empty">Nenhuma empresa para mostrar.</div>'}</div>
+    <div class="sub">Clique num status para trocar: Pendente → OK → N/A → Atraso. Impt. Sefaz e Impt. Portal se marcam sozinhas quando a importação termina: OK = notas importadas; "Sem mov." = sem notas no mês; Pend. = falta importar ou deu erro. A do Portal só fica pronta depois que o mês acaba; — = a empresa não usa. Clique num card para ver só as pendentes dele; clique de novo para ver todas.</div>`);
   // O filtro vai para o endereço: F5 e o botão Voltar do navegador mantêm o que estava escolhido.
   const recarregar = () => {
     const f = { esc: $('#fesc')?.value || '', mostrar: $('#fmos').value, busca: $('#fbus').value };
@@ -808,11 +948,22 @@ async function telaEntregas(filtro = { esc: '', mostrar: 'todas', busca: '' }) {
   });
   ligarKpis();
   ligarEntregas(b, () => { $('#kpis').innerHTML = kpisHtml(); ligarKpis(); });   // cards atualizam na hora
+  // Marcar a mesma atividade em várias empresas de uma vez
+  const caixas = $$('[data-atv]'), naTela = new Set(caixas.map(c => c.dataset.atv));
+  for (const id of [...selAtiv]) if (!naTela.has(id)) selAtiv.delete(id);
+  const pintar = () => { $('#atvBar').hidden = !selAtiv.size; $('#atvQtd').innerHTML = `<b>${selAtiv.size}</b> ${selAtiv.size === 1 ? 'empresa selecionada' : 'empresas selecionadas'}`; if ($('#atvTodas')) $('#atvTodas').checked = caixas.length > 0 && caixas.every(c => c.checked); };
+  caixas.forEach(c => c.onchange = () => { c.checked ? selAtiv.add(c.dataset.atv) : selAtiv.delete(c.dataset.atv); pintar(); });
+  if ($('#atvTodas')) $('#atvTodas').onchange = e => { caixas.forEach(c => { c.checked = e.target.checked; c.checked ? selAtiv.add(c.dataset.atv) : selAtiv.delete(c.dataset.atv); }); pintar(); };
+  $('#atvLimpar').onclick = () => { selAtiv.clear(); caixas.forEach(c => { c.checked = false; }); pintar(); };
+  $('#atvMarcar').onclick = async () => { if (await marcarAtividade(b, b.empresas.filter(e => selAtiv.has(e.id)))) { selAtiv.clear(); recarregar(); } };
+  pintar();
   $('#exportar').onclick = async () => {
     const XLSX = await import('https://cdn.sheetjs.com/xlsx-0.20.3/package/xlsx.mjs');
-    const ws = XLSX.utils.table_to_sheet($('#tab'));
-    const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, ws, 'Entregas');
-    XLSX.writeFile(wb, `entregas-${st.comp.slice(0, 7)}.xlsx`);
+    const copia = $('#tab').cloneNode(true);   // sem a coluna das caixinhas
+    for (const tr of copia.rows) if (tr.classList.contains('grp')) tr.cells[0].colSpan = 2; else tr.deleteCell(0);
+    const ws = XLSX.utils.table_to_sheet(copia);
+    const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, ws, 'Atividades');
+    XLSX.writeFile(wb, `atividades-${st.comp.slice(0, 7)}.xlsx`);
   };
 }
 
@@ -872,28 +1023,163 @@ function pillSefaz(s) {
 }
 
 // ---------- escritório ----------
-async function telaEscritorio(id, aba = 'empresas') {
+// ---------- importação: Sefaz (NF-e e NFC-e) e Portal Nacional (NFS-e) ----------
+function topoImportacao(escs, id, fonte, acoes) {
+  return `<div class="top"><div><h1>Importação</h1><div class="sub" style="margin-top:6px">XMLs das notas por empresa e competência</div></div>
+      <div class="filters">${eAdmin() ? `<label class="f">Escritório<select id="impEsc">${escs.map(e => `<option value="${e.id}" ${e.id === id ? 'selected' : ''}>${h(e.nome)}</option>`).join('')}</select></label>` : ''}
+        <label class="f">Competência<select id="comp">${compOpcoes()}</select></label>${acoes}</div></div>
+    <div class="seg fonte" role="group" aria-label="De onde importar">${[['sefaz', 'Sefaz (NF-e e NFC-e)'], ['portal', 'Portal Nacional (NFS-e)']].map(([k, l]) => `<button type="button" data-fonte="${k}" class="${k === fonte ? 'on' : ''}" aria-pressed="${k === fonte}">${l}</button>`).join('')}</div>`;
+}
+function ligarImportacao(id) {
+  const fonte = () => $('[data-fonte].on').dataset.fonte;
+  const ir = (f, esc) => go('#/importacao?' + new URLSearchParams({ ...(f === 'portal' && { fonte: f }), esc }));
+  $$('[data-fonte]').forEach(x => x.onclick = () => { if (x.dataset.fonte !== fonte()) ir(x.dataset.fonte, id); });
+  if ($('#impEsc')) $('#impEsc').onchange = e => ir(fonte(), e.target.value);
+}
+const abasSefaz = aba => `<div class="tabs">${[['empresas', 'Notas'], ['downloads', 'Histórico'], ['config', 'Acesso e rotina']].map(([k, l]) => `<button type="button" class="tab ${aba === k ? 'on' : ''}" data-aba="${k}">${l}</button>`).join('')}</div>`;
+const eDF = e => String(e.uf || '').toUpperCase() === 'DF';
+// Janela com formulário. "salvar" recebe o form; se der erro, a janela continua aberta.
+function janelaForm(titulo, corpo, salvar) {
+  const fundo = document.createElement('div'); fundo.className = 'modal-fundo';
+  fundo.innerHTML = `<form class="card modal" role="dialog" aria-modal="true" aria-label="${h(titulo)}"><h2>${h(titulo)}</h2>${corpo}
+    <div style="display:flex;gap:10px;justify-content:flex-end"><button type="button" class="btn" data-fechar>Cancelar</button><button class="btn p">Salvar</button></div></form>`;
+  document.body.appendChild(fundo);
+  const form = fundo.querySelector('form');
+  fundo.querySelector('[data-fechar]').onclick = () => fundo.remove();
+  fundo.onclick = e => { if (e.target === fundo) fundo.remove(); };
+  fundo.onkeydown = e => { if (e.key === 'Escape') fundo.remove(); };
+  form.onsubmit = async e => { e.preventDefault(); const bt = form.querySelector('.btn.p'); bt.disabled = true;
+    try { await salvar(form); fundo.remove(); st.sefaz(); } catch (_) { bt.disabled = false; } };
+  form.querySelector('input,select')?.focus();
+}
+// Login da Sefaz-GO: o padrão do escritório (c.padrao) ou um dos contadores.
+function editarContador(esc, c) {
+  janelaForm(c.padrao ? 'Login padrão do escritório' : c.id ? 'Editar contador' : 'Novo contador', `
+    ${c.situacao === 'recusada' ? '<div class="msg err">A Sefaz recusou esta senha. Se ela mudou, atualize aqui.</div>' : ''}
+    <label class="f">Nome do contador<input name="nome" ${c.padrao ? '' : 'required'} autocomplete="off" value="${h(c.nome || c.nome_contador)}"></label>
+    <label class="f">CPF<input name="cpf" required inputmode="numeric" autocomplete="off" value="${h(c.cpf)}"></label>
+    <label class="f">${c.senha_secret_id ? 'Nova senha da Sefaz' : 'Senha da Sefaz'}<input name="senha" type="password" autocomplete="new-password" ${c.senha_secret_id ? 'placeholder="Deixe em branco para manter a atual"' : 'required'}></label>
+    <div class="sub">A senha fica criptografada. Depois de salva, ninguém consegue ver, só trocar.</div>
+    ${c.id && !c.padrao ? '<div><button type="button" class="btn s del-o" id="excont">Excluir contador</button></div>' : ''}`, async f => {
+    const cpf = f.cpf.value.replace(/\D/g, ''), senha = f.senha.value || null, nome = f.nome.value.trim();
+    if (c.padrao) {
+      await q(sb.rpc('salvar_credencial_sefaz', { p_escritorio: esc, p_cpf: cpf, p_senha: senha, p_nome_contador: nome || null }));
+      await q(sb.from('alertas').update({ resolvido_em: new Date().toISOString(), resolvido_por: st.session.user.id }).eq('escritorio_id', esc).eq('acao', 'atualizar_senha').is('resolvido_em', null));
+    } else await q(sb.rpc('salvar_contador', { p_escritorio: esc, p_id: c.id || null, p_nome: nome, p_cpf: cpf, p_senha: senha }));
+    limparCache(); toast('Acesso salvo.');
+  });
+  const ex = document.querySelector('#excont');
+  if (ex) ex.onclick = async ev => {
+    const janela = ev.currentTarget.closest('.modal-fundo');
+    if (!await confirmar(`Excluir o contador ${c.nome}?`, 'As empresas dele passam a usar o login padrão do escritório.', 'Excluir')) return;
+    await q(sb.from('contadores').delete().eq('id', c.id));
+    janela.remove(); limparCache(); toast('Contador excluído.'); st.sefaz();
+  };
+}
+// Sefaz DF: certificado do escritório (procuração) ou da própria empresa.
+function escolherAcessoDF(e, comecar = e.acesso_df) {
+  const opcao = (v, t, d) => `<div class="opcao"><label class="chk" style="align-items:flex-start"><input type="radio" name="acesso" value="${v}" ${(comecar || 'escritorio') === v ? 'checked' : ''} style="margin-top:2px"><span><b>${t}</b><div class="sub">${d}</div></span></label></div>`;
+  janelaForm('Acesso à Sefaz DF', `<div class="sub">${h(e.razao_social)} · ${h(e.cnpj)}</div>
+    ${opcao('escritorio', 'Certificado do escritório', 'Para empresa que deu procuração ao escritório no Agênci@Net.')}
+    ${opcao('proprio', 'Certificado da própria empresa', 'Para quem não deu procuração. O certificado precisa estar instalado no Windows do computador que baixa. Ao baixar, você escolhe o certificado numa janela do Chrome.')}`, async f => {
+    await q(sb.from('empresas').update({ acesso_df: f.acesso.value }).eq('id', e.id));
+    limparCache(); toast((e.acesso_df || 'escritorio') !== f.acesso.value ? 'Acesso salvo. Clique em Refazer para baixar com ele.' : 'Acesso salvo.');
+  });
+}
+// Conversa com a extensão deste computador sobre o DF (3.14.0+).
+function extDf(acao, cert) {
+  return new Promise((ok, erro) => {
+    const id = Math.random().toString(36).slice(2);
+    const fim = setTimeout(() => { window.removeEventListener('message', ouvir); erro(new Error('A extensão não respondeu. Aperte F5 e tente de novo.')); }, 8000);
+    function ouvir(ev) {
+      if (ev.source !== window || ev.data?.tipo !== 'automacao-notas:df-resposta' || ev.data.id !== id) return;
+      clearTimeout(fim); window.removeEventListener('message', ouvir);
+      if (ev.data.erro) erro(new Error(ev.data.erro)); else ok(ev.data.ok);
+    }
+    window.addEventListener('message', ouvir);
+    window.postMessage({ tipo: 'automacao-notas:df', acao, cert, id }, location.origin);
+  });
+}
+// Quadro com as empresas do DF que esperam alguém entrar com o certificado delas neste computador.
+async function quadroProprios(escritorioId) {
+  if (!$('#dfprop') || !temExtensaoAqui()) return;
+  const pintar = (titulo, corpo) => { const el = $('#dfprop'); if (el) el.innerHTML = `<section class="card pad" style="display:flex;flex-direction:column;gap:10px"><h2>${titulo}</h2>${corpo}</section>`; };
+  if (cmpVer(document.documentElement.dataset.automacaoNotas, '3.14.0') < 0)
+    return pintar('DF com certificado próprio', '<div class="sub">Para usar o certificado da empresa, atualize a extensão deste computador.</div><div><a class="btn s p lk" href="#/atualizacoes">Atualizar</a></div>');
+  let r; try { r = await extDf('dfProprios'); } catch (e) { return console.warn(e.message); }
+  const lista = r.empresas.filter(x => x.esc === escritorioId).sort((a, b) => b.pedir - a.pedir);
+  if (!lista.length) { if ($('#dfprop')) $('#dfprop').innerHTML = ''; return; }
+  if (!r.anonima) {
+    pintar('DF com certificado próprio: falta um ajuste neste computador', `<div class="sub">Clique no botão, ligue <b>Permitir no modo anônimo</b> na página que abrir e volte aqui. É uma vez só por computador.</div><div style="display:flex;gap:10px"><button type="button" class="btn s p" id="dfconf">Abrir os detalhes da extensão</button><button type="button" class="btn s" id="dfok">Já liguei</button></div>`);
+    if ($('#dfconf')) { $('#dfconf').onclick = () => extDf('dfConfig').catch(e => toast(e.message)); $('#dfok').onclick = () => quadroProprios(escritorioId); }
+    return;
+  }
+  pintar('DF: entre com o certificado de cada empresa', `<div class="sub">Abre uma janela anônima do Chrome. Escolha o certificado da empresa e marque a verificação, se ela pedir. A extensão faz o resto, uma empresa por vez.</div>
+    <div>${lista.map(x => `<div class="cont-lin"><div><b>${h((x.codigo ? x.codigo + ' - ' : '') + x.nome)}</b><div class="sub">${x.pedir ? 'Falta pedir as notas' : `Pedido feito ${haQuanto(x.desde)}. O DF pode levar até 2 dias para liberar; entre de novo para baixar.`}</div></div>
+      ${x.aberta ? '<span class="pill mu">Janela aberta</span>' : ''}<button type="button" class="btn s ${x.pedir && !x.aberta ? 'p' : ''}" data-cert="${h(x.cert)}">${x.aberta ? 'Ir para a janela' : x.pedir ? 'Entrar com o certificado' : 'Ver se liberou'}</button></div>`).join('')}</div>`);
+  $$('[data-cert]').forEach(b => b.onclick = async () => { b.disabled = true; try { await extDf('dfEntrar', b.dataset.cert); } catch (e) { toast(e.message); } b.disabled = false; quadroProprios(escritorioId); });
+}
+// Qual contador baixa as notas desta empresa.
+function escolherContador(e, conts) {
+  janelaForm('Acesso à Sefaz-GO', `<div class="sub">${h(e.razao_social)}</div>
+    <label class="f">Entrar com o login de<select name="contador"><option value="">Login padrão do escritório</option>${conts.map(c => `<option value="${c.id}" ${c.id === e.contador_id ? 'selected' : ''}>${h(c.nome)}</option>`).join('')}</select></label>
+    <div class="sub">CPF e senha de cada contador ficam na aba Acesso e rotina.</div>`, async f => {
+    await q(sb.from('empresas').update({ contador_id: f.contador.value || null }).eq('id', e.id));
+    limparCache(); toast('Acesso salvo.');
+  });
+}
+// Escritório escolhido: o do endereço, o último usado ou o primeiro da lista.
+async function escritorioAtual(params) {
   const vez = ++st.vez;
-  if (!eAdmin() && id !== st.perfil.escritorio_id) return go('#/escritorio/' + st.perfil.escritorio_id);
-  const [b, cred, pcs, conts] = await Promise.all([carregarBase(id), q(sb.from('credenciais_sefaz').select('*').eq('escritorio_id', id).maybeSingle()), carregarPcs(), carregarContadores(id)]);
+  let id = eAdmin() ? params.get('esc') || st.escImp || '' : st.perfil.escritorio_id;
+  if (!id) { id = (await q(sb.from('escritorios').select('id').order('nome').limit(1)))[0]?.id || ''; if (vez !== st.vez) return null; }
+  return st.escImp = id;
+}
+async function telaImportacao(params) {
+  if (params.get('aba') === 'relatorio') { params.delete('aba'); params.delete('fonte'); return go('#/relatorios?' + params); }   // endereço antigo
+  const id = await escritorioAtual(params);
+  if (id == null) return;
+  if (params.has('drive')) {   // voltou do Google
+    const MSG = { ok: 'Google Drive conectado. Informe a pasta mãe e salve.', recusado: 'A conexão com o Google foi cancelada.', permissao: 'Faltou marcar a permissão do Google Drive. Conecte de novo e marque a caixinha.',
+      expirou: 'O link do Google expirou. Clique em conectar de novo.', credencial: 'A credencial do Google está errada ou sem o endereço de retorno. Confira e tente de novo.' };
+    toast(MSG[params.get('drive')] || 'Não foi possível conectar o Google Drive. Tente de novo.');
+    params.delete('drive'); history.replaceState(null, '', '#/importacao?' + params);
+  }
+  if (params.get('fonte') === 'portal') return telaNacional(id, params.get('aba') === 'config' ? 'config' : 'notas');
+  if (params.has('f')) (st.fEsc[id] = st.fEsc[id] || { q: '' }).chip = params.get('f');
+  if (params.get('aba') === 'config') return telaRotina(id, null, true);
+  return telaSefaz(id, params.get('aba') === 'downloads' ? 'downloads' : 'empresas');
+}
+
+async function telaSefaz(id, aba = 'empresas') {
+  const vez = ++st.vez;
+  st.reexibir = st.sefaz = () => telaSefaz(id, aba);
+  const [b, cred, pcs, conts] = await Promise.all([carregarBase(id), guardado('cred|' + id, () => q(sb.from('credenciais_sefaz').select('*').eq('escritorio_id', id).maybeSingle())),
+    guardado('pcs', carregarPcs, txtPcs), guardado('conts|' + id, () => carregarContadores(id))]);
   const nomeCont = Object.fromEntries((conts || []).map(c => [c.id, c.nome]));
   const temCont = !!conts?.length;
   const es = b.escritorios.find(e => e.id === id);
-  if (!es) return layout(vez, 'escritorios', '<div class="empty">Escritório não encontrado.</div>');
-  let ne = 0, ns = 0, emDia = 0;
-  const D = { ok: 0, fila: 0, erro: 0, nao: 0, base: 0 }, porReg = {};
+  if (!es) return layout(vez, 'importacao', '<div class="empty">Cadastre um escritório para começar a importar.</div>');
+  let ne = 0, ns = 0;
+  const D = { ok: 0, fila: 0, erro: 0, nao: 0, base: 0 };
   for (const e of b.empresas) {
     ne += qtd(b, e, 'entrada') || 0; ns += qtd(b, e, 'saida') || 0;
     const k = chaveDl(b, e); if (k !== 'fora') { D.base++; D[k === 'atencao' ? 'ok' : k]++; }
-    porReg[e.regime] = (porReg[e.regime] || 0) + 1;
-    if (OBRIG.every(([k]) => !['pendente', 'atrasado'].includes(statusEnt(b, e, k)))) emDia++;
   }
   let corpo = '';
   const sel = selecao[id] = selecao[id] || new Set();
   const ORD_DL = { Erro: 0, 'Atenção': 1, 'Na fila': 2, 'Não baixado': 3, OK: 4, Desligado: 5, 'Sem IE': 6 };
   const fe = st.fEsc[id] = st.fEsc[id] || { q: '' }; fe.chip = fe.chip || 'todas'; fe.cont = temCont ? fe.cont || '' : '';
-  if (aba !== 'usuarios') st.reexibir = () => telaEscritorio(id, aba);
-  const CURTO = { impt_nfs: 'NFs', apuracao: 'Apur.', pgdas: 'DAS', efd_icms_ipi: 'ICMS', efd_contrib: 'Contrib.', mit: 'MIT', efd_reinf: 'Reinf' };
+  // DF sem procuração, ainda no certificado do escritório: oferece trocar.
+  const semProc = e => eDF(e) && e.acesso_df !== 'proprio' && ['entrada', 'saida'].some(t => { const d = b.dlMap[e.id + t]; return d?.status === 'erro' && /não tem procuração/.test(d.mensagem || ''); });
+  const goias = b.empresas.filter(e => e.ie && !eDF(e)), noDF = b.empresas.filter(eDF).length;
+  // Goiás entra com CPF e senha do contador; o DF, com o certificado aberto no Chrome.
+  const celAcesso = e => {
+    if (eDF(e)) return `<button type="button" class="acesso" data-acesso-df="${e.id}" title="Clique para mudar o acesso">${e.acesso_df === 'proprio' ? '<span class="pill mu">Certificado próprio</span><div class="info sub">DF · da empresa</div>' : '<span class="pill cont">Procuração</span><div class="info sub">DF · certificado do escritório</div>'}</button>`;
+    if (!e.ie) return '—';
+    const c = conts?.find(x => x.id === e.contador_id) || cred, falta = !c?.cpf || !c.senha_secret_id, ruim = c?.situacao === 'recusada';
+    return `<button type="button" class="acesso" data-acesso="${e.id}" title="Clique para mudar o acesso"><span class="pill ${falta ? 'pe' : ruim ? 'er' : 'cont'}">Contador</span><div class="info ${falta || ruim ? 'er-t' : 'sub'}">${falta ? 'falta cadastrar' : ruim ? 'senha recusada' : h(c.nome || c.nome_contador || 'login do escritório')}</div></button>`;
+  };
   // Linha de baixo do nome: o motivo do erro, a etapa do download ou quando terminou
   const infoDl = (e, c, l) => {
     const ds = ['entrada', 'saida'].filter(x => e['baixar_' + x]).map(x => b.dlMap[e.id + x]).filter(Boolean);
@@ -904,7 +1190,13 @@ async function telaEscritorio(id, aba = 'empresas') {
     if (l === 'Na fila') { const d = ds.find(x => ['fila', 'processando'].includes(x.status)); return linha(`${d.mensagem || (d.status === 'processando' ? 'Baixando…' : 'Na fila, esperando a vez')} · ${haQuanto(d.atualizado_em)}`); }
     if (semMovTudo(b, e)) return linha('Sem notas de entrada nem de saída no mês');
     if (l === 'Atenção') return linha('Um dos lados veio sem notas · ' + quando(ult.atualizado_em));
-    if (c === 'ok') return linha('Baixado ' + quando(ult.atualizado_em));
+    if (c === 'ok' && !eDF(e) && ult.guardado_em) {
+      const cz = ds.filter(x => x.status === 'concluido'), fim = new Date(new Date(ult.guardado_em).getTime() + 30 * 86400000), errD = cz.find(x => x.drive_erro && !x.drive_em);
+      if (cz.every(x => x.drive_em)) return linha('Salvo no Google Drive · ' + quando(ult.drive_em || cz[0].drive_em));
+      if (errD) return linha('No site, mas não foi para o Drive: ' + errD.drive_erro, 'er-t');
+      return linha(fim > new Date() ? `Guardado no site até ${fim.toLocaleDateString('pt-BR')}` : `Importado ${quando(ult.guardado_em)} · o ZIP já saiu do site`);
+    }
+    if (c === 'ok') return linha('Baixado na pasta ' + quando(ult.atualizado_em));
     return '';
   };
   if (aba === 'empresas') {
@@ -912,81 +1204,61 @@ async function telaEscritorio(id, aba = 'empresas') {
     const linhas = b.empresas.map(e => {
       const [c, l] = statusDownload(b, e), k = chaveDl(b, e), sm = semMovTudo(b, e);
       cont[k]++; if (sm) cont.semmov++;
-      const obs = OBRIG.filter(([o]) => statusEnt(b, e, o) !== 'na');
-      const pend = obs.filter(([o]) => ['pendente', 'atrasado'].includes(statusEnt(b, e, o))).length;
       const bx = e.ie || (String(e.uf || '').toUpperCase() === 'DF' ? String(e.cnpj || '').replace(/\D/g, '') : '');   // DF baixa pelo CNPJ
       return `<tr class="click ${c === 'er' ? 'lin-er' : ''}" title="Clique na linha para abrir e editar a empresa" data-href="#/empresa/${e.id}" data-k="${k}" data-sm="${sm ? 1 : 0}" data-c="${e.contador_id || '-'}" data-t="${h(semAcento([e.razao_social, e.codigo, e.ie, e.cnpj, REGIMES[e.regime], nomeCont[e.contador_id]].join(' ')))} ${String(e.cnpj || '').replace(/\D/g, '')} ${String(e.ie || '').replace(/\D/g, '')}">
         <td class="chk-col">${bx ? `<input type="checkbox" class="selEmp" data-ie="${h(bx)}" aria-label="Selecionar ${h(e.razao_social)}" ${sel.has(bx) ? 'checked' : ''}>` : ''}</td><td>${h(e.codigo || '')}</td>
-        <td data-ord="${h(e.razao_social)}"><div style="font-weight:600">${h(e.razao_social)}</div>${infoDl(e, c, l)}</td><td title="CNPJ ${h(e.cnpj || '—')}">${h(e.ie || '—')}${String(e.uf || '').toUpperCase() === 'DF' ? ' <span class="pill cont">DF</span>' : ''}</td>${temCont ? `<td data-ord="${h(nomeCont[e.contador_id] || '')}">${e.contador_id ? `<span class="pill cont">${h(nomeCont[e.contador_id] || '?')}</span>` : '<span class="sub">Escritório</span>'}</td>` : ''}<td>${REGIMES[e.regime] || '—'}</td>
-        <td class="c">${qtd(b, e, 'entrada') ?? '—'}</td><td class="c">${qtd(b, e, 'saida') ?? '—'}</td><td data-ord="${ORD_DL[l] ?? 9}"><span class="pill ${sm ? 'sm' : c}">${sm ? 'Sem mov.' : l}</span></td>
-        <td data-ord="${pend}">${obs.map(([o]) => { const s = statusEnt(b, e, o); return `<button type="button" class="s ${ST_ENT[s][0]}" data-emp="${e.id}" data-ob="${o}" data-st="${s}" data-curto="${CURTO[o]}" title="${CURTO[o]}: ${ST_ENT[s][1]} (clique para mudar)">${CURTO[o]}</button>`; }).join(' ') || '—'}</td>
-        <td><div class="acts">${bx ? `<button type="button" class="btn s ${c === 'er' ? 'p' : ''}" data-baixar-ie="${h(bx)}" title="Baixar só esta empresa">${c === 'er' ? 'Refazer' : 'Baixar'}</button>` : ''}</div></td></tr>`;
+        <td class="nome" data-ord="${h(e.razao_social)}"><b>${h(e.razao_social)}</b><div class="info sub" title="CNPJ ${h(e.cnpj || '—')}">${e.ie ? 'IE ' + h(e.ie) : 'CNPJ ' + h(e.cnpj || '—')} · ${h(REGIMES[e.regime] || '—')}</div></td>
+        <td data-ord="${eDF(e) ? 'DF' : h(nomeCont[e.contador_id] || '')}">${celAcesso(e)}</td>
+        <td data-ord="${ORD_DL[l] ?? 9}"><span class="pill ${sm ? 'sm' : c}">${sm ? 'Sem movimento' : l}</span>${infoDl(e, c, l)}</td>
+        <td class="c">${qtd(b, e, 'entrada') ?? '—'}</td><td class="c">${qtd(b, e, 'saida') ?? '—'}</td>
+        <td><div class="acts">${semProc(e) ? `<button type="button" class="btn s p" data-acesso-df="${e.id}" data-comecar="proprio">Usar certificado da empresa</button>` : ''}${bx ? `<button type="button" class="btn s ${c === 'er' && !semProc(e) ? 'p' : ''}" data-baixar-ie="${h(bx)}" title="Baixar só esta empresa">${c === 'er' ? 'Refazer' : 'Baixar'}</button>` : ''}</div></td></tr>`;
     }).join('');
     const chip = (k, nome, qt) => qt || k === 'todas' ? `<button type="button" class="chip ${fe.chip === k ? 'on' : ''}" data-chip="${k}">${nome} <em>${qt}</em></button>` : '';
-    corpo = `<div class="chips"><label class="busca" style="flex:0 1 300px;height:38px">${ic('M21 21l-4.3-4.3M11 18a7 7 0 100-14 7 7 0 000 14z')}<input id="fq" type="text" placeholder="Filtrar: nome, código, IE, CNPJ ou regime" value="${h(fe.q)}" autocomplete="off"></label>
+    corpo = `<div id="dfprop"></div><div class="chips"><label class="busca" style="flex:0 1 300px;height:38px">${ic('M21 21l-4.3-4.3M11 18a7 7 0 100-14 7 7 0 000 14z')}<input id="fq" type="text" placeholder="Filtrar: nome, código, IE, CNPJ ou regime" value="${h(fe.q)}" autocomplete="off"></label>
       ${temCont ? `<label class="f cont-f">Contador<select id="fcontador"><option value="">Todos</option>${conts.map(c => `<option value="${c.id}" ${fe.cont === c.id ? 'selected' : ''}>${h(c.nome)}</option>`).join('')}${b.empresas.some(e => !e.contador_id) ? `<option value="-" ${fe.cont === '-' ? 'selected' : ''}>Login do escritório</option>` : ''}</select></label>` : ''}
-      ${chip('todas', 'Todas', b.empresas.length)}${chip('erro', '<i class="r"></i>Erro', cont.erro)}${chip('fila', '<i class="y"></i>Na fila', cont.fila)}${chip('nao', '<i class="z"></i>Não baixado', cont.nao)}${chip('atencao', 'Atenção', cont.atencao)}${chip('ok', '<i class="g"></i>OK', cont.ok)}${chip('semmov', 'Sem movimento', cont.semmov)}
+      ${chip('todas', 'Todas', b.empresas.length)}${chip('erro', '<i class="r"></i>Erro', cont.erro)}${chip('fila', '<i class="y"></i>Na fila', cont.fila)}${chip('nao', '<i class="z"></i>Não baixado', cont.nao)}${chip('atencao', 'Atenção', cont.atencao)}${chip('ok', '<i class="g"></i>OK', cont.ok)}${chip('semmov', 'Sem movimento', cont.semmov)}${chip('fora', 'Sem IE ou desligada', cont.fora)}
       <span class="sub" id="fcont" style="margin-left:auto"></span></div>
-    <div class="selbar card" id="selbar" hidden><span id="selqtd"></span><button type="button" class="btn s p" id="baixarSel">Baixar selecionadas</button><button type="button" class="btn s" id="marcarSel">Marcar entrega</button><button type="button" class="btn s" id="exportarSel">Exportar</button><button type="button" class="btn s" id="limparSel">Limpar</button></div>
-    <div class="card tbl-wrap">${b.empresas.length ? `<table class="tbl" id="tabEmp"><thead><tr><th data-nosort class="chk-col"><input type="checkbox" id="selTodas" title="Selecionar todas as que estão aparecendo" aria-label="Selecionar todas"></th><th>Cód.</th><th>Empresa</th><th>IE</th>${temCont ? '<th>Contador</th>' : ''}<th>Regime</th><th class="c">Entrada</th><th class="c">Saída</th><th>Download</th><th>Entregas</th><th data-nosort></th></tr></thead><tbody>
+    <div class="selbar card" id="selbar" hidden><span id="selqtd"></span><button type="button" class="btn s p" id="baixarSel">Baixar selecionadas</button><button type="button" class="btn s" id="exportarSel">Exportar</button><button type="button" class="btn s" id="limparSel">Limpar</button></div>
+    <div class="card tbl-wrap">${b.empresas.length ? `<table class="tbl tnac" id="tabEmp"><thead><tr><th data-nosort class="chk-col"><input type="checkbox" id="selTodas" title="Selecionar todas as que estão aparecendo" aria-label="Selecionar todas"></th><th>Código</th><th>Empresa</th><th>Acesso</th><th>Situação</th><th class="c">Entrada</th><th class="c">Saída</th><th data-nosort></th></tr></thead><tbody>
       ${linhas}
       </tbody></table><div class="empty" id="fvazio" hidden>Nenhuma empresa com esse filtro. <a href="#" id="flimpar">Limpar filtro</a></div>` : `<div class="empty">Nenhuma empresa ainda. <a href="#/empresa/novo?esc=${id}">Cadastre</a> ou importe sua planilha.</div>`}</div>`;
   } else if (aba === 'downloads') {
-    const dls = await q(sb.from('downloads').select('*, empresas(razao_social)').eq('escritorio_id', id).order('atualizado_em', { ascending: false }).limit(100));
+    const dls = await guardado('hist|' + id, () => q(sb.from('downloads').select('*, empresas(razao_social)').eq('escritorio_id', id).order('atualizado_em', { ascending: false }).limit(100)));
     corpo = `<div class="card tbl-wrap">${dls.length ? `<table class="tbl"><thead><tr><th>Quando</th><th>Empresa</th><th>Competência</th><th>Tipo</th><th class="c">Notas</th><th>Situação</th><th>Detalhe</th></tr></thead><tbody>
       ${dls.map(d => `<tr><td>${quando(d.atualizado_em)}</td><td>${h(d.empresas?.razao_social)}</td><td>${compNome(d.competencia)}</td><td>${d.tipo === 'entrada' ? 'Entrada' : 'Saída'}</td><td class="c">${d.qtd_notas ?? '—'}</td>
         <td><span class="pill ${ST_DL[d.status][0]}">${ST_DL[d.status][1]}</span></td><td class="sub">${h(d.mensagem || d.arquivo || '')}</td></tr>`).join('')}
       </tbody></table>` : '<div class="empty">Nenhum download ainda.</div>'}</div>`;
-  } else if (aba === 'usuarios') {
-    const perfis = eAdmin() ? await q(sb.from('perfis').select('*').order('email')) : [];
-    const doEsc = perfis.filter(p => p.escritorio_id === id);
-    const livres = perfis.filter(p => !p.escritorio_id && p.papel !== 'admin');
-    corpo = `<div class="cols"><div class="card tbl-wrap">${doEsc.length ? `<table class="tbl"><thead><tr><th>Nome</th><th>E-mail</th><th></th></tr></thead><tbody>
-      ${doEsc.map(p => `<tr><td>${h(p.nome)}</td><td>${h(p.email)}</td><td style="text-align:right"><button type="button" class="btn s" data-tirar="${p.user_id}">Remover acesso</button></td></tr>`).join('')}
-      </tbody></table>` : '<div class="empty">Ninguém deste escritório tem acesso ainda.</div>'}</div>
-      <div class="card pad" style="display:flex;flex-direction:column;gap:12px"><h2>Dar acesso</h2>
-        <div class="sub">1. No Supabase, em Authentication → Users, use "Invite user" com o e-mail da pessoa.<br>2. Depois que ela entrar, ela aparece aqui para você ligar a este escritório.</div>
-        ${livres.length ? `<label class="f">Usuário<select id="livre">${livres.map(p => `<option value="${p.user_id}">${h(p.email)}</option>`).join('')}</select></label><button type="button" class="btn p" id="ligar">Ligar a ${h(es.nome)}</button>` : '<div class="sub">Nenhum usuário novo esperando.</div>'}
-      </div></div>`;
   }
-  await layout(vez, eAdmin() ? 'escritorios' : 'escritorios', `
-    <div class="top">
-      <div>
-        ${eAdmin() ? `<div class="sub"><a href="#/escritorios">Escritórios</a> / ${h(es.nome)}</div>` : ''}
-        <h1>${h(es.nome)}</h1>
-        <div style="display:flex;gap:10px;align-items:center;margin-top:6px;flex-wrap:wrap" class="sub">${pillSefaz(cred?.situacao)} ${cred ? `<span>Contador: CPF ${mascCpf(cred.cpf)}</span>` : ''} <a href="#/acesso?esc=${id}">Alterar acesso</a></div>
-      </div>
-      <div class="filters">
-        <label class="f">Competência<select id="comp">${compOpcoes()}</select></label>
-        ${seletorPc(es, pcs)}
-        <button type="button" class="btn p" id="baixar" title="Baixar as notas de todas as empresas deste escritório">▶ Baixar agora</button>
-        <a class="btn lk" href="#/rotina/${id}">Rotina</a>
-        <a class="btn lk" href="#/empresa/novo?esc=${id}">+ Nova empresa</a>
-        ${eAdmin() ? '<details class="mais"><summary class="btn">⋯ Mais</summary><div class="card mais-menu"><button type="button" id="editarEsc">Editar escritório</button><button type="button" id="excluirEsc" class="perigo">Excluir escritório</button></div></details>' : ''}
-      </div>
-    </div>
+  // Parou no meio? Mostra o motivo e continua da empresa que deu erro.
+  const ultEx = (await q(sb.from('execucoes').select('status,mensagem,finalizada_em').eq('escritorio_id', id).eq('competencia', st.comp).order('solicitada_em', { ascending: false }).limit(1)).catch(() => []))[0];
+  const nFalta = b.empresas.filter(e => faltaSefaz(b, e)).length;
+  const parou = ultEx?.mensagem && ultEx.status === 'com_erros' && nFalta ? `<section class="card run" style="grid-template-columns:1fr auto;border-color:var(--er)"><div><div class="t">A importação parou</div><div class="d">${h(ultEx.mensagem)} ${ultEx.finalizada_em ? quando(ultEx.finalizada_em) + '.' : ''} O que já foi importado não será refeito.</div></div><button type="button" class="btn p" id="continuar" style="white-space:nowrap">Continuar de onde parou (${nFalta})</button></section>` : '';
+  const chipErro = 'data-ir-chip="erro" title="Mostrar as empresas com erro"';
+  await layout(vez, 'importacao', `${topoImportacao(b.escritorios, id, 'sefaz', `${seletorPc(es, pcs)}
+        <button type="button" class="btn p" id="baixar" title="Baixar as notas de todas as empresas deste escritório">▶ Baixar todas</button>
+        <button type="button" class="btn o" id="paraPc" title="Copia para a pasta deste computador as notas de Goiás que já estão no site. Não abre a Sefaz.">Baixar neste computador</button>`)}
+    ${abasSefaz(aba)}
+    ${parou}
+    ${goias.some(e => !e.contador_id) && (!cred || cred.situacao === 'recusada') ? `<section class="card run" style="grid-template-columns:1fr auto"><div><div class="t">${cred ? 'A Sefaz recusou a senha do contador' : 'Falta o login do contador'}</div><div class="d">${cred ? 'Atualize a senha para voltar a baixar.' : 'Sem ele, as notas de Goiás não são baixadas.'}</div></div><button type="button" class="btn s p" data-aba="config">Configurar</button></section>` : ''}
     <section class="kpis">
-      ${kpi({ ico: 'emp', cor: 'az', l: 'Empresas', v: b.empresas.length, attrs: 'data-ir-chip="todas" title="Mostrar todas as empresas"', sub: Object.entries(porReg).sort((x, y) => y[1] - x[1]).map(([r, q]) => `${q} ${REGIMES[r] || 'sem regime'}`).join(' · ') })}
       ${kpi({ ico: 'baixar', cor: D.erro ? 'vm' : D.base && D.ok === D.base ? 'vd' : 'az', l: 'Downloads concluídos', v: D.ok, de: 'de ' + D.base, attrs: `data-ir-chip="${D.erro ? 'erro' : D.fila ? 'fila' : D.nao ? 'nao' : 'ok'}" title="Mostrar ${D.erro ? 'as empresas com erro' : D.fila ? 'as que estão na fila' : D.nao ? 'as que faltam baixar' : 'as concluídas'}"`,
         sub: [[D.erro, 'com erro'], [D.fila, 'na fila'], [D.nao, 'não baixado']].filter(x => x[0]).map(x => x.join(' ')).join(' · ') || 'tudo baixado', pct: D.base ? Math.round(D.ok / D.base * 100) : null })}
-      ${kpi({ ico: 'notas', cor: 'az', l: 'Notas baixadas', v: ne + ns, sub: `<span class="duo"><i class="le"></i>${n(ne)} entrada <i class="ls"></i>${n(ns)} saída</span>`,
-        extra: `<div class="kbar duo"><span class="le" style="width:${ne + ns ? Math.round(ne / (ne + ns) * 100) : 0}%"></span><span class="ls" style="width:${ne + ns ? 100 - Math.round(ne / (ne + ns) * 100) : 0}%"></span></div>` })}
-      ${kpi({ ico: 'ok', cor: b.empresas.length && emDia === b.empresas.length ? 'vd' : 'am', l: 'Entregas em dia', v: emDia, de: 'de ' + b.empresas.length, href: `#/entregas?esc=${id}&mostrar=pendencia`,
-        sub: b.empresas.length - emDia ? `${b.empresas.length - emDia} com pendência` : 'tudo em dia', pct: b.empresas.length ? Math.round(emDia / b.empresas.length * 100) : null })}
+      ${kpi({ ico: 'entra', l: 'Notas de entrada', v: ne, sub: 'NF-e e NFC-e' })}
+      ${kpi({ ico: 'sai', l: 'Notas de saída', v: ns, sub: 'NF-e e NFC-e' })}
+      ${kpi({ ico: 'troca', cor: 'az', l: 'Login do contador', v: goias.length, sub: noDF ? `Goiás · ${noDF} no DF por certificado` : 'empresas de Goiás' })}
+      ${kpi({ ico: 'erro', cor: D.erro ? 'vm' : 'vd', l: 'Empresas com erro', v: D.erro, sub: D.erro ? 'precisam refazer' : 'nenhum erro', attrs: D.erro ? chipErro : '' })}
     </section>
-    <div class="tabs">
-      <button type="button" class="tab ${aba === 'empresas' ? 'on' : ''}" data-aba="empresas">Empresas</button>
-      <button type="button" class="tab ${aba === 'downloads' ? 'on' : ''}" data-aba="downloads">Downloads</button>
-      ${eAdmin() ? `<button type="button" class="tab ${aba === 'usuarios' ? 'on' : ''}" data-aba="usuarios">Usuários do escritório</button>` : ''}
-    </div>
     ${corpo}`);
   // A aba e o filtro vão para o endereço: F5 e o botão Voltar do navegador mantêm onde a pessoa estava.
-  const endereco = a => { const p = new URLSearchParams(); if (a !== 'empresas') p.set('aba', a); if (fe.chip !== 'todas') p.set('f', fe.chip);
-    const qs = p.toString(); history.replaceState(null, '', '#/escritorio/' + id + (qs ? '?' + qs : '')); };
-  $('#comp').onchange = e => { st.comp = e.target.value; telaEscritorio(id, aba); };
-  $$('[data-aba]').forEach(t => t.onclick = () => { endereco(t.dataset.aba); telaEscritorio(id, t.dataset.aba); });
+  const endereco = a => { const p = new URLSearchParams({ esc: id }); if (a !== 'empresas') p.set('aba', a); if (fe.chip !== 'todas') p.set('f', fe.chip);
+    history.replaceState(null, '', '#/importacao?' + p); };
+  ligarImportacao(id);
+  $('#comp').onchange = e => { st.comp = e.target.value; telaSefaz(id, aba); };
+  $$('[data-aba]').forEach(t => t.onclick = () => { if (t.dataset.aba === 'config') return go(`#/importacao?esc=${id}&aba=config`); endereco(t.dataset.aba); telaSefaz(id, t.dataset.aba); });
+  $$('[data-acesso-df]').forEach(x => x.onclick = () => escolherAcessoDF(b.empresas.find(e => e.id === x.dataset.acessoDf), x.dataset.comecar));
+  if (b.empresas.some(e => e.acesso_df === 'proprio')) quadroProprios(id);
+  $$('[data-acesso]').forEach(x => x.onclick = () => conts?.length ? escolherContador(b.empresas.find(e => e.id === x.dataset.acesso), conts) : editarContador(id, { ...cred, padrao: true }));
   $$('tr.click').forEach(tr => tr.onclick = ev => { if (!ev.target.closest('a,button,input')) go(tr.dataset.href); });
-  const mais = $('details.mais'); if (mais) mais.querySelectorAll('button').forEach(x => x.addEventListener('click', () => { mais.open = false; }));
   // Filtro na hora (sem buscar nada de novo): caixa de texto + botões com a contagem
   const filtrar = () => {
     const tab = $('#tabEmp'); if (!tab) return;
@@ -1005,10 +1277,17 @@ async function telaEscritorio(id, aba = 'empresas') {
     $$('[data-chip]').forEach(c => c.onclick = () => { fe.chip = fe.chip === c.dataset.chip ? 'todas' : c.dataset.chip; endereco(aba); filtrar(); atualizarSel(); });
     if ($('#flimpar')) $('#flimpar').onclick = ev => { ev.preventDefault(); fe.q = ''; fe.chip = 'todas'; fe.cont = ''; if ($('#fcontador')) $('#fcontador').value = ''; $('#fq').value = ''; endereco(aba); filtrar(); atualizarSel(); };
   }
-  ligarEntregas(b);
-  $$('[data-ir-chip]').forEach(c => c.onclick = () => { fe.chip = c.dataset.irChip; fe.q = ''; endereco('empresas'); if (aba !== 'empresas') return telaEscritorio(id, 'empresas'); $('#fq').value = ''; filtrar(); atualizarSel(); $('.chips')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' }); });
+  $$('[data-ir-chip]').forEach(c => c.onclick = () => { fe.chip = c.dataset.irChip; fe.q = ''; endereco('empresas'); if (aba !== 'empresas') return telaSefaz(id, 'empresas'); $('#fq').value = ''; filtrar(); atualizarSel(); $('.chips')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' }); });
   ligarSeletorPc(id);
-  $('#baixar').onclick = () => pedirExecucao(id);
+  $('#paraPc').onclick = () => {
+    const fundo = document.createElement('div'); fundo.className = 'modal-fundo';
+    fundo.innerHTML = `<div class="card modal" role="dialog" aria-modal="true" aria-label="Baixar neste computador" style="max-width:620px;max-height:90vh;overflow:auto"><div id="cdest" style="display:flex;flex-direction:column;gap:10px"><div class="empty">Carregando…</div></div><div style="display:flex;justify-content:flex-end"><button type="button" class="btn" id="pcfechar">Fechar</button></div></div>`;
+    document.body.appendChild(fundo);
+    fundo.querySelector('#pcfechar').onclick = () => fundo.remove(); fundo.onkeydown = e => { if (e.key === 'Escape') fundo.remove(); }; fundo.querySelector('#pcfechar').focus();
+    telaNacional.destinoSefaz(id, goias[0] && { codigo: goias[0].codigo, nome: goias[0].razao_social });
+  };
+  $('#baixar').onclick = () => baixarTodas(id);
+  if ($('#continuar')) $('#continuar').onclick = () => baixarTodas(id, true);
   $$('[data-baixar-ie]').forEach(bt => bt.onclick = ev => { ev.stopPropagation(); pedirExecucao(id, bt.dataset.baixarIe); });
   // Selecionar algumas empresas e baixar só elas
   const caixas = () => $$('.selEmp').filter(cx => !cx.closest('tr').hidden);   // só as que estão aparecendo
@@ -1030,31 +1309,10 @@ async function telaEscritorio(id, aba = 'empresas') {
   }
   if ($('#limparSel')) $('#limparSel').onclick = () => { sel.clear(); $$('.selEmp').forEach(cx => cx.checked = false); atualizarSel(); };
   const escolhidas = () => b.empresas.filter(e => e.ie && sel.has(e.ie));
-  // Marcar a mesma entrega em várias empresas de uma vez
-  if ($('#marcarSel')) $('#marcarSel').onclick = async () => {
-    const r = await new Promise(resolve => {
-      const fundo = document.createElement('div'); fundo.className = 'modal-fundo';
-      fundo.innerHTML = `<form class="card modal" role="dialog" aria-modal="true"><h2 style="font-size:18px">Marcar entrega em ${sel.size} ${sel.size === 1 ? 'empresa' : 'empresas'}</h2>
-        <div class="sub">Competência ${compNome(st.comp)}. Só muda nas empresas que têm essa obrigação no cadastro.</div>
-        <label class="f">Obrigação<select name="ob">${OBRIG.map(([k, l]) => `<option value="${k}">${l}</option>`).join('')}</select></label>
-        <label class="f">Marcar como<select name="st"><option value="ok">OK (entregue)</option><option value="pendente">Pendente</option><option value="atrasado">Atraso</option><option value="na">N/A</option></select></label>
-        <div style="display:flex;gap:10px;justify-content:flex-end"><button type="button" class="btn" id="mcanc">Cancelar</button><button type="submit" class="btn p">Marcar</button></div></form>`;
-      document.body.appendChild(fundo);
-      const fechar = v => { fundo.remove(); resolve(v); };
-      fundo.querySelector('#mcanc').onclick = () => fechar(null);
-      fundo.onclick = e => { if (e.target === fundo) fechar(null); };
-      fundo.querySelector('form').onsubmit = e => { e.preventDefault(); const fd = new FormData(e.target); fechar({ ob: fd.get('ob'), st: fd.get('st') }); };
-    });
-    if (!r) return;
-    const alvo = escolhidas().filter(e => e.obrigacoes.includes(r.ob));
-    if (!alvo.length) return toast('Nenhuma das empresas escolhidas tem essa obrigação no cadastro.');
-    await q(sb.from('entregas').upsert(alvo.map(e => ({ empresa_id: e.id, competencia: st.comp, obrigacao: r.ob, status: r.st, atualizado_por: st.session.user.id, atualizado_em: new Date().toISOString() }))));
-    limparCache(); toast(`Entrega marcada em ${alvo.length} ${alvo.length === 1 ? 'empresa' : 'empresas'}.`); telaEscritorio(id, aba);
-  };
   if ($('#exportarSel')) $('#exportarSel').onclick = async () => {
     const XLSX = await import('https://cdn.sheetjs.com/xlsx-0.20.3/package/xlsx.mjs');
-    const dados = [['Código', 'Empresa', 'IE', 'CNPJ', 'Regime', 'Notas entrada', 'Notas saída', 'Download', ...OBRIG.map(x => x[1])],
-      ...escolhidas().map(e => [e.codigo || '', e.razao_social, e.ie || '', e.cnpj || '', REGIMES[e.regime] || '', qtd(b, e, 'entrada') ?? '', qtd(b, e, 'saida') ?? '', statusDownload(b, e)[1], ...OBRIG.map(([k]) => ST_ENT[statusEnt(b, e, k)][1])])];
+    const dados = [['Código', 'Empresa', 'IE', 'CNPJ', 'Regime', 'Notas entrada', 'Notas saída', 'Download'],
+      ...escolhidas().map(e => [e.codigo || '', e.razao_social, e.ie || '', e.cnpj || '', REGIMES[e.regime] || '', qtd(b, e, 'entrada') ?? '', qtd(b, e, 'saida') ?? '', statusDownload(b, e)[1]])];
     const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(dados), 'Empresas');
     XLSX.writeFile(wb, `empresas-${es.nome.replace(/[^\w]+/g, '-').toLowerCase()}-${st.comp.slice(0, 7)}.xlsx`);
   };
@@ -1064,6 +1322,72 @@ async function telaEscritorio(id, aba = 'empresas') {
     sel.clear(); $$('.selEmp').forEach(cx => cx.checked = false); atualizarSel();
   };
   filtrar(); atualizarSel();
+}
+
+// Janela para marcar a mesma obrigação em várias empresas. Devolve true se marcou.
+async function marcarAtividade(b, emps) {
+  const r = await new Promise(resolve => {
+    const fundo = document.createElement('div'); fundo.className = 'modal-fundo';
+    fundo.innerHTML = `<form class="card modal" role="dialog" aria-modal="true"><h2 style="font-size:18px">Marcar atividade em ${emps.length} ${emps.length === 1 ? 'empresa' : 'empresas'}</h2>
+      <div class="sub">Competência ${compNome(st.comp)}. Só muda nas empresas que têm essa obrigação.</div>
+      <label class="f">Obrigação<select name="ob">${OBRIG.map(([k, l]) => `<option value="${k}">${l}</option>`).join('')}</select></label>
+      <label class="f">Marcar como<select name="st"><option value="ok">OK (entregue)</option><option value="pendente">Pendente</option><option value="atrasado">Atraso</option><option value="na">N/A</option></select></label>
+      <div style="display:flex;gap:10px;justify-content:flex-end"><button type="button" class="btn" id="mcanc">Cancelar</button><button type="submit" class="btn p">Marcar</button></div></form>`;
+    document.body.appendChild(fundo);
+    const fechar = v => { fundo.remove(); resolve(v); };
+    fundo.querySelector('#mcanc').onclick = () => fechar(null);
+    fundo.onclick = e => { if (e.target === fundo) fechar(null); };
+    fundo.querySelector('form').onsubmit = e => { e.preventDefault(); const fd = new FormData(e.target); fechar({ ob: fd.get('ob'), st: fd.get('st') }); };
+  });
+  if (!r) return false;
+  const alvo = emps.filter(e => temOb(b, e, r.ob));
+  if (!alvo.length) { toast('Nenhuma das empresas escolhidas tem essa obrigação.'); return false; }
+  await q(sb.from('entregas').upsert(alvo.map(e => ({ empresa_id: e.id, competencia: st.comp, obrigacao: r.ob, status: r.st, atualizado_por: st.session.user.id, atualizado_em: new Date().toISOString() }))));
+  limparCache(); toast(`Atividade marcada em ${alvo.length} ${alvo.length === 1 ? 'empresa' : 'empresas'}.`); return true;
+}
+
+// ---------- escritório: cadastro, empresas e usuários ----------
+async function telaEscritorio(id, aba = 'empresas') {
+  const vez = ++st.vez;
+  if (!eAdmin() && id !== st.perfil.escritorio_id) return go('#/escritorio/' + st.perfil.escritorio_id);
+  const [b, conts] = await Promise.all([carregarBase(id), carregarContadores(id)]);
+  const es = b.escritorios.find(e => e.id === id);
+  if (!es) return layout(vez, 'escritorios', '<div class="empty">Escritório não encontrado.</div>');
+  const nomeCont = Object.fromEntries((conts || []).map(c => [c.id, c.nome])), temCont = !!conts?.length;
+  const filtro = st.fCad = st.fCad?.id === id ? st.fCad : { id, q: '' };
+  let corpo;
+  if (aba === 'usuarios' && eAdmin()) {
+    const perfis = eAdmin() ? await q(sb.from('perfis').select('*').order('email')) : [];
+    const doEsc = perfis.filter(p => p.escritorio_id === id);
+    const livres = perfis.filter(p => !p.escritorio_id && p.papel !== 'admin');
+    corpo = `<div class="cols"><div class="card tbl-wrap">${doEsc.length ? `<table class="tbl"><thead><tr><th>Nome</th><th>E-mail</th><th></th></tr></thead><tbody>
+      ${doEsc.map(p => `<tr><td>${h(p.nome)}</td><td>${h(p.email)}</td><td style="text-align:right"><button type="button" class="btn s" data-tirar="${p.user_id}">Remover acesso</button></td></tr>`).join('')}
+      </tbody></table>` : '<div class="empty">Ninguém deste escritório tem acesso ainda.</div>'}</div>
+      <div class="card pad" style="display:flex;flex-direction:column;gap:12px"><h2>Dar acesso</h2>
+        <div class="sub">1. No Supabase, em Authentication → Users, use "Invite user" com o e-mail da pessoa.<br>2. Depois que ela entrar, ela aparece aqui para você ligar a este escritório.</div>
+        ${livres.length ? `<label class="f">Usuário<select id="livre">${livres.map(p => `<option value="${p.user_id}">${h(p.email)}</option>`).join('')}</select></label><button type="button" class="btn p" id="ligar">Ligar a ${h(es.nome)}</button>` : '<div class="sub">Nenhum usuário novo esperando.</div>'}
+      </div></div>`;
+  } else {
+    corpo = `<div class="chips"><label class="busca" style="flex:0 1 320px;height:38px"><input id="cq" type="text" placeholder="Filtrar: nome, código, IE, CNPJ ou regime" value="${h(filtro.q)}" autocomplete="off"></label><span class="sub" id="ccont"></span></div>
+    <div class="card tbl-wrap">${b.empresas.length ? `<table class="tbl" id="tabCad"><thead><tr><th>Cód.</th><th>Empresa</th><th>CNPJ</th><th>IE</th><th>UF</th><th>Regime</th>${temCont ? '<th>Contador</th>' : ''}<th>Atividade</th></tr></thead><tbody>
+      ${b.empresas.map(e => `<tr class="click" data-href="#/empresa/${e.id}" title="Clique para abrir e editar" data-t="${h(semAcento([e.codigo, e.razao_social, e.cnpj, e.ie, REGIMES[e.regime], nomeCont[e.contador_id]].join(' ')))} ${String(e.cnpj || '').replace(/\D/g, '')}">
+        <td>${h(e.codigo || '')}</td><td><a href="#/empresa/${e.id}" style="font-weight:600">${h(e.razao_social)}</a></td><td>${h(e.cnpj || '—')}</td><td>${h(e.ie || '—')}</td><td>${h(e.uf || '—')}</td><td>${REGIMES[e.regime] || '—'}</td>${temCont ? `<td>${e.contador_id ? `<span class="pill cont">${h(nomeCont[e.contador_id] || '?')}</span>` : '<span class="sub">Escritório</span>'}</td>` : ''}<td>${h(e.atividade || '—')}</td></tr>`).join('')}
+      </tbody></table>` : `<div class="empty">Nenhuma empresa ainda. <a href="#/empresa/novo?esc=${id}">Cadastre</a> ou importe sua planilha.</div>`}</div>`;
+  }
+  await layout(vez, 'escritorios', `
+    <div class="top"><div>${eAdmin() ? `<div class="sub"><a href="#/escritorios">Escritórios</a> / ${h(es.nome)}</div>` : ''}<h1>${h(es.nome)}</h1><div class="sub" style="margin-top:6px">${b.empresas.length} ${b.empresas.length === 1 ? 'empresa' : 'empresas'}${es.cnpj ? ' · CNPJ ' + h(es.cnpj) : ''}</div></div>
+      <div class="filters"><a class="btn p lk" href="#/importacao?esc=${id}">Importar notas</a><a class="btn lk" href="#/entregas?esc=${id}">Atividades mensais</a><a class="btn lk" href="#/empresa/novo?esc=${id}">+ Nova empresa</a>
+        ${eAdmin() ? '<details class="mais"><summary class="btn">⋯ Mais</summary><div class="card mais-menu"><button type="button" id="editarEsc">Editar escritório</button><button type="button" id="excluirEsc" class="perigo">Excluir escritório</button></div></details>' : ''}</div></div>
+    <div class="tabs"><button type="button" class="tab ${aba === 'usuarios' ? '' : 'on'}" data-aba="empresas">Empresas</button>${eAdmin() ? `<button type="button" class="tab ${aba === 'usuarios' ? 'on' : ''}" data-aba="usuarios">Usuários do escritório</button>` : ''}</div>
+    ${corpo}`);
+  $$('[data-aba]').forEach(t => t.onclick = () => { history.replaceState(null, '', '#/escritorio/' + id + (t.dataset.aba === 'usuarios' ? '?aba=usuarios' : '')); telaEscritorio(id, t.dataset.aba); });
+  $$('tr.click').forEach(tr => tr.onclick = ev => { if (!ev.target.closest('a,button,input')) go(tr.dataset.href); });
+  const mais = $('details.mais'); if (mais) mais.querySelectorAll('button').forEach(x => x.addEventListener('click', () => { mais.open = false; }));
+  if ($('#cq') && $('#tabCad')) {
+    const filtrar = () => { const t = semAcento(filtro.q.trim()); let vis = 0; for (const tr of $('#tabCad').tBodies[0].rows) { tr.hidden = !!t && !tr.dataset.t.includes(t); if (!tr.hidden) vis++; }
+      $('#ccont').textContent = t ? `mostrando ${vis} de ${b.empresas.length}` : ''; };
+    $('#cq').oninput = e => { filtro.q = e.target.value; filtrar(); }; filtrar();
+  }
   if ($('#editarEsc')) $('#editarEsc').onclick = async () => {
     if (await editarEscritorio(es)) telaEscritorio(id, aba);
   };
@@ -1125,7 +1449,7 @@ async function telaEmpresa(id, params) {
           <div class="sub" id="sGo" ${emp.uf === 'DF' ? 'hidden' : ''}>O robô usa o login do contador e a inscrição estadual acima. Sem IE, a empresa fica só no controle de entregas.</div>
           <div class="sub" id="sDf" ${emp.uf === 'DF' ? '' : 'hidden'}>No DF a extensão solicita os XMLs pelo <b>CNPJ</b> (a IE não é usada), com o certificado digital do escritório (procuração) aberto no Chrome. Entrada = Destinatário, Saída = Emitente; o modelo abaixo decide NF-e, NFC-e ou as duas. O DF pode levar até 2 dias para liberar: a extensão confere a cada 30 min e baixa sozinha. Salva na mesma pasta (EMPRESA &rsaquo; NOTAS &rsaquo; MMAAAA).</div>
           ${conts ? `<label class="f" id="contGo" ${emp.uf === 'DF' ? 'hidden' : ''}>Contador (login usado na Sefaz)<select name="contador_id"><option value="">Login do escritório (padrão)</option>${conts.map(c => `<option value="${c.id}" ${sel(c.id, emp.contador_id)}>${h(c.nome)}${!c.cpf || !c.senha_secret_id ? ' — falta CPF e senha' : ''}</option>`).join('')}</select>
-            <span class="sub" style="font-weight:400">Em branco = usa o login do escritório. Os contadores ficam em <a href="#/acesso?esc=${emp.escritorio_id}">Acesso à Sefaz</a>.</span></label>` : ''}
+            <span class="sub" style="font-weight:400">Em branco = usa o login do escritório. Os contadores ficam em <a href="#/importacao?esc=${emp.escritorio_id}&aba=config">Importação, Sefaz, Acesso e rotina</a>.</span></label>` : ''}
           <div class="g2"><div>
             <label class="chk"><input type="checkbox" name="baixar_entrada" ${emp.baixar_entrada ? 'checked' : ''}>Baixar notas de entrada</label>
             <label class="chk"><input type="checkbox" name="baixar_saida" ${emp.baixar_saida ? 'checked' : ''}>Baixar notas de saída</label>
@@ -1139,8 +1463,9 @@ async function telaEmpresa(id, params) {
           </label>
         </section>
         <section class="card pad" style="display:flex;flex-direction:column;gap:8px">
-          <h2>Entregas que essa empresa tem</h2>
-          <div class="g3">${OBRIG.map(([k, l]) => `<label class="chk"><input type="checkbox" name="ob_${k}" ${emp.obrigacoes.includes(k) ? 'checked' : ''}>${l}</label>`).join('')}</div>
+          <h2>Atividades mensais dessa empresa</h2>
+          <div class="sub">A Impt. Portal aparece sozinha quando a empresa é habilitada em Importação, Portal Nacional.</div>
+          <div class="g3">${OBRIG_CAD.map(([k, l]) => `<label class="chk"><input type="checkbox" name="ob_${k}" ${emp.obrigacoes.includes(k) ? 'checked' : ''}>${l}</label>`).join('')}</div>
         </section>
         <div style="display:flex;gap:10px;justify-content:space-between;flex-wrap:wrap">
           <div style="display:flex;gap:10px;flex-wrap:wrap">${nova ? '' : '<button type="button" class="btn" id="desativar">Desativar</button><button type="button" class="btn del-o" id="excluirEmp">Excluir empresa</button>'}</div>
@@ -1158,13 +1483,15 @@ async function telaEmpresa(id, params) {
     e.preventDefault();
     const fd = new FormData(e.target);
     if (fd.get('uf') === 'DF' && String(fd.get('cnpj') || '').replace(/\D/g, '').length < 11) { toast('Empresa do DF: preencha o CNPJ (o download no DF é feito pelo CNPJ).'); return; }
+    const doc = String(fd.get('cnpj') || '').replace(/[.\s/-]/g, '');   // 11 dígitos = CPF (produtor rural)
+    if (doc && !/^\d{11}$/.test(doc) && !cnpjValido(doc)) { toast('CNPJ inválido: o dígito verificador não confere. Confira o número antes de salvar.'); e.target.cnpj.focus(); return; }
     const reg = {
       escritorio_id: fd.get('escritorio_id') || emp.escritorio_id,
       codigo: fd.get('codigo') || null, razao_social: fd.get('razao_social').trim(), cnpj: fd.get('cnpj') || null,
       ie: (fd.get('ie') || '').replace(/\D/g, '') || null, uf: fd.get('uf') || 'GO', cidade: (fd.get('cidade') || '').trim() || null, regime: fd.get('regime') || null,
       atividade: fd.get('atividade') || null, baixar_entrada: fd.has('baixar_entrada'), baixar_saida: fd.has('baixar_saida'),
       incluir_eventos: fd.has('incluir_eventos'), modelo: fd.get('modelo'), exibir_canceladas: fd.get('exibir_canceladas') === 'true',
-      obrigacoes: OBRIG.map(([k]) => k).filter(k => fd.has('ob_' + k)),
+      obrigacoes: OBRIG_CAD.map(([k]) => k).filter(k => fd.has('ob_' + k)),
       pasta: (fd.get('pasta') || '').trim().replace(/[\\/]+$/, '') || null,
     };
     // Contador: só os do escritório desta empresa (mudou de escritório = volta para o login do escritório).
@@ -1210,7 +1537,9 @@ async function importarPlanilha(arq, escritorioId) {
     obrigacoes: ['impt_nfs', 'apuracao'].concat(c.reg >= 0 && regime(r[c.reg]) === 'simples' ? ['pgdas'] : []),
   }));
   if (!regs.length) return $('#imp').textContent = 'Nenhuma empresa encontrada na planilha.';
-  if (!confirm(`Importar ${regs.length} empresas para este escritório?`)) return;
+  const ruins = regs.filter(r => r.cnpj && !/^\d{11}$/.test(r.cnpj.replace(/\D/g, '')) && !cnpjValido(r.cnpj));
+  const aviso = ruins.length ? `\n\nAtenção: CNPJ inválido em ${ruins.length}:\n${ruins.slice(0, 10).map(r => `${r.razao_social} (${r.cnpj})`).join('\n')}${ruins.length > 10 ? '\n…' : ''}` : '';
+  if (!confirm(`Importar ${regs.length} empresas para este escritório?${aviso}`)) return;
   await q(sb.from('empresas').insert(regs));
   limparCache(); st.indice = null; toast(`${regs.length} empresas importadas.`); go('#/escritorio/' + escritorioId);
 }
@@ -1225,13 +1554,15 @@ async function telaAlertas(f = { aba: 'abertos', tipo: '', esc: '' }) {
   if (f.esc) qr = qr.eq('escritorio_id', f.esc);
   const hoje = new Date(); hoje.setHours(0, 0, 0, 0);
   const [lista, abertos, resolvHoje, escs] = await Promise.all([
-    q(qr), todos(() => sb.from('alertas').select('tipo').is('resolvido_em', null).order('id')),
+    q(qr), todos(() => sb.from('alertas').select('tipo,escritorio_id').is('resolvido_em', null).order('id')),
     sb.from('alertas').select('id', { count: 'exact', head: true }).gte('resolvido_em', hoje.toISOString()),
     q(sb.from('escritorios').select('id,nome').order('nome')),
   ]);
   const cnt = t => abertos.filter(a => a.tipo === t).length;
   const TAG = { erro: ['er', 'ERRO'], mudanca: ['mu', 'MUDANÇA'], aviso: ['pe', 'AVISO'] };
   const ACAO = ACAO_ALERTA;
+  // "Marcar todos": vale para todos os abertos do filtro, inclusive os que passam dos 200 mostrados na lista.
+  const doFiltro = f.aba === 'abertos' && lista.length ? abertos.filter(a => (!f.tipo || a.tipo === f.tipo) && (!f.esc || a.escritorio_id === f.esc)) : [];
   st.reexibir = () => telaAlertas(f);
   await layout(vez, 'alertas', `
     <div class="top"><div><div class="sub">Erros e mudanças de qualquer empresa${eAdmin() ? ', de todos os escritórios' : ''}</div><h1>Alertas</h1></div></div>
@@ -1246,6 +1577,7 @@ async function telaAlertas(f = { aba: 'abertos', tipo: '', esc: '' }) {
       <div class="filters" style="padding-bottom:8px">
         <label class="f">Tipo<select id="ftipo"><option value="">Todos</option><option value="erro" ${f.tipo === 'erro' ? 'selected' : ''}>Erro</option><option value="mudanca" ${f.tipo === 'mudanca' ? 'selected' : ''}>Mudança</option><option value="aviso" ${f.tipo === 'aviso' ? 'selected' : ''}>Aviso</option></select></label>
         ${eAdmin() ? `<label class="f">Escritório<select id="fesc"><option value="">Todos</option>${escs.map(e => `<option value="${e.id}" ${e.id === f.esc ? 'selected' : ''}>${h(e.nome)}</option>`).join('')}</select></label>` : ''}
+        ${doFiltro.length ? '<button type="button" class="btn" id="resolver-todos">Marcar todos como resolvidos</button>' : ''}
       </div>
     </div>
     <section class="card">${lista.length ? lista.map(a => `
@@ -1253,7 +1585,7 @@ async function telaAlertas(f = { aba: 'abertos', tipo: '', esc: '' }) {
         <div><div class="t">${h(a.titulo)}</div><div class="d">${h([a.escritorios?.nome, a.empresas?.razao_social].filter(Boolean).join(' · '))}${a.detalhe ? ' · ' + h(a.detalhe) : ''}</div></div>
         <div class="d">${quando(a.criado_em)}${a.resolvido_em ? '<br>resolvido ' + quando(a.resolvido_em) : ''}</div>
         <div style="display:flex;gap:8px;justify-content:flex-end">
-          ${!a.resolvido_em && a.acao && ACAO[a.acao] ? `<button type="button" class="btn s p" data-acao="${a.acao}" data-esc="${a.escritorio_id}" data-id="${a.id}">${ACAO[a.acao]}</button>` : ''}
+          ${!a.resolvido_em && a.acao && ACAO[a.acao] ? `<button type="button" class="btn s p" data-acao="${a.acao}" data-comp="${h(a.competencia || '')}" data-esc="${a.escritorio_id}" data-id="${a.id}">${ACAO[a.acao]}</button>` : ''}
           ${!a.resolvido_em ? `<button type="button" class="btn s" data-resolver="${a.id}">Resolvido</button>` : ''}
         </div></div>`).join('') : '<div class="empty">Nenhum alerta aqui.</div>'}</section>`);
   const rec = (mud = {}) => telaAlertas({ aba: f.aba, tipo: $('#ftipo').value, esc: $('#fesc')?.value || '', ...mud });
@@ -1261,106 +1593,20 @@ async function telaAlertas(f = { aba: 'abertos', tipo: '', esc: '' }) {
   $$('[data-tipo]').forEach(c => c.onclick = () => rec({ aba: 'abertos', tipo: f.tipo === c.dataset.tipo && f.aba === 'abertos' ? '' : c.dataset.tipo }));
   $('[data-ver-resolvidos]').onclick = () => rec({ aba: f.aba === 'resolvidos' ? 'abertos' : 'resolvidos', tipo: '' });
   $('#ftipo').onchange = () => rec(); if ($('#fesc')) $('#fesc').onchange = () => rec();
-  ligarAlertas(() => rec());
-}
-
-// ---------- acesso à Sefaz ----------
-async function telaAcesso(params) {
-  const vez = ++st.vez;
-  const [escs, creds, pcs, todosCont] = await Promise.all([
-    q(sb.from('escritorios').select('id,nome').order('nome')),
-    q(sb.from('credenciais_sefaz').select('*')),
-    carregarPcs(),
-    sb.from('contadores').select('escritorio_id').then(r => r.data || []),
-  ]);
-  const cm = Object.fromEntries(creds.map(c => [c.escritorio_id, c]));
-  const nCont = {}; for (const x of todosCont) nCont[x.escritorio_id] = (nCont[x.escritorio_id] || 0) + 1;
-  const selId = params.get('esc') || (eAdmin() ? escs[0]?.id : st.perfil.escritorio_id);
-  const es = escs.find(e => e.id === selId); const c = cm[selId];
-  const [conts, empsEsc] = es ? await Promise.all([carregarContadores(selId),
-    sb.from('empresas').select('contador_id').eq('escritorio_id', selId).eq('ativa', true).then(r => r.data || [])]) : [null, []];
-  const nEmp = {}; let semCont = 0;
-  for (const e of empsEsc) { if (e.contador_id) nEmp[e.contador_id] = (nEmp[e.contador_id] || 0) + 1; else semCont++; }
-  const contId = params.get('cont');
-  const qsCont = v => `#/acesso?esc=${selId}&cont=${v}`;
-  const ePadrao = contId === 'padrao';
-  const ct = !conts || ePadrao ? null : contId === 'novo' ? {} : conts.find(x => x.id === contId) || null;
-  const cab = (t, nome) => `<div><div class="sub" style="text-transform:uppercase;letter-spacing:.06em;font-weight:600">${t} · ${h(es.nome)}</div><h2 style="font-size:18px;margin-top:4px">${nome}</h2></div>`;
-  const cancelar = '<button type="button" class="btn" data-cancelar>Cancelar</button>';
-  await layout(vez, 'acesso', `
-    <div class="top"><div><div class="sub">Login do contador usado pelo robô, um por escritório</div><h1>Acesso à Sefaz-GO</h1></div></div>
-    <section class="card tbl-wrap">${escs.length ? `<table class="tbl"><thead><tr><th>Escritório</th><th>Contador padrão</th><th>CPF</th><th class="c">Contadores</th><th>Situação</th><th>Último teste</th><th>Senha alterada</th></tr></thead><tbody>
-      ${escs.map(e => { const x = cm[e.id]; return `<tr class="click ${e.id === selId ? 'sel-row' : ''}" data-href="#/acesso?esc=${e.id}"><td style="font-weight:600">${h(e.nome)}</td><td>${h(x?.nome_contador || '—')}</td><td>${x ? mascCpf(x.cpf) : '—'}</td>
-        <td class="c">${(x ? 1 : 0) + (nCont[e.id] || 0)}</td><td>${pillSefaz(x?.situacao)}</td><td>${quando(x?.ultimo_teste)}</td><td>${x?.alterada_em ? new Date(x.alterada_em).toLocaleDateString('pt-BR') : '—'}</td></tr>`; }).join('')}
-    </tbody></table>` : '<div class="empty">Cadastre um escritório primeiro.</div>'}</section>
-    ${es ? `<div class="cols form" id="contadores">
-      <section class="card tbl-wrap"><div class="pad" style="padding-bottom:8px"><h2>Contadores do escritório ${h(es.nome)}</h2><div class="sub" style="margin-top:4px">Cada empresa baixa com o login do seu contador (escolhido no cadastro da empresa). Empresas sem contador usam o login padrão do escritório.</div></div>
-        <table class="tbl"><thead><tr><th>Contador</th><th>CPF</th><th class="c">Empresas</th><th>Situação</th><th>Último teste</th><th></th></tr></thead><tbody>
-        <tr class="click ${ePadrao ? 'sel-row' : ''}" data-href="${qsCont('padrao')}"><td style="font-weight:600">${h(c?.nome_contador || (c ? 'Login do escritório' : 'Login padrão não cadastrado'))} <span class="pill na" style="margin-left:6px">Padrão do escritório</span></td>
-          <td>${c ? mascCpf(c.cpf) : '—'}</td><td class="c">${semCont}${conts?.length ? ' sem contador' : ''}</td><td>${pillSefaz(c?.situacao)}</td><td>${quando(c?.ultimo_teste)}</td>
-          <td style="text-align:right"><a class="btn s lk" href="${qsCont('padrao')}">${c ? 'Editar' : 'Cadastrar'}</a></td></tr>
-        ${(conts || []).map(x => `<tr class="click ${ct?.id === x.id ? 'sel-row' : ''}" data-href="${qsCont(x.id)}"><td style="font-weight:600">${h(x.nome)}</td><td>${x.cpf ? mascCpf(x.cpf) : '—'}</td><td class="c">${nEmp[x.id] || 0}</td>
-          <td>${pillContador(x)}</td><td>${quando(x.ultimo_teste)}</td><td style="text-align:right"><a class="btn s lk" href="${qsCont(x.id)}">Editar</a></td></tr>`).join('')}
-        </tbody></table>
-        ${conts ? `<div class="pad" style="padding-top:12px"><a class="btn o s lk" href="${qsCont('novo')}">+ Novo contador</a></div>` : ''}</section>
-      ${ePadrao ? `<form class="card pad" id="f" style="display:flex;flex-direction:column;gap:12px">
-        ${cab(c ? 'Editando login padrão' : 'Cadastrar login padrão', h(c?.nome_contador || 'Login do escritório'))}
-        ${c?.situacao === 'recusada' ? `<div class="msg err">A Sefaz recusou a senha ${quando(c.ultimo_teste)}. Se ela mudou, atualize aqui.</div>` : ''}
-        <label class="f">Nome do contador<input name="nome" value="${h(c?.nome_contador)}"></label>
-        <label class="f">CPF do contador<input name="cpf" required inputmode="numeric" value="${h(c?.cpf)}"></label>
-        <label class="f">${c?.senha_secret_id ? 'Nova senha da Sefaz' : 'Senha da Sefaz'}<input name="senha" type="password" autocomplete="new-password" ${c?.senha_secret_id ? 'placeholder="Deixe em branco para manter a atual"' : 'required'}></label>
-        <label class="chk"><input type="checkbox" id="ver">Mostrar senha</label>
-        <label class="chk"><input type="checkbox" name="rodar" checked>Ao salvar, já rodar os downloads</label>
-        <button class="btn p" type="submit">Salvar</button>${cancelar}
-        <div class="sub">A senha fica guardada criptografada. Depois de salva, ninguém consegue ver, só trocar.${c?.alterada_em ? `<br>Última alteração: ${new Date(c.alterada_em).toLocaleDateString('pt-BR')}` : ''}</div>
-      </form>` : ct ? `<form class="card pad" id="fc" style="display:flex;flex-direction:column;gap:12px">
-        ${cab(ct.id ? 'Editando contador' : 'Novo contador', ct.id ? h(ct.nome) : 'Cadastrar contador')}
-        ${ct.situacao === 'recusada' ? `<div class="msg err">A Sefaz recusou a senha ${quando(ct.ultimo_teste)}. Se ela mudou, atualize aqui.</div>` : ''}
-        <label class="f">Nome<input name="nome" required value="${h(ct.nome)}"></label>
-        <label class="f">CPF<input name="cpf" required inputmode="numeric" value="${h(ct.cpf)}" placeholder="000.000.000-00"></label>
-        <label class="f">${ct.senha_secret_id ? 'Nova senha da Sefaz' : 'Senha da Sefaz'}<input name="senha" type="password" autocomplete="new-password" ${ct.senha_secret_id ? 'placeholder="Deixe em branco para manter a atual"' : 'required'}></label>
-        <label class="chk"><input type="checkbox" id="verc">Mostrar senha</label>
-        <button class="btn p" type="submit">Salvar contador</button>${cancelar}
-        ${ct.id ? `<button type="button" class="btn del-o" id="excluirCont">Excluir contador</button>` : ''}
-        <div class="sub">A senha fica criptografada. Depois de salva, ninguém consegue ver, só trocar.</div>
-      </form>` : '<div class="card pad sub">Clique em <b>Editar</b> no contador que quer alterar (CPF e senha da Sefaz).</div>'}
-    </div>` : ''}
-    ${pcs.length ? `<section class="card tbl-wrap"><div class="pad" style="padding-bottom:8px"><h2>Computadores com a extensão</h2><div class="sub" style="margin-top:4px">Aparecem em "Baixar em". Exclua os que não usa mais. Ao remover a extensão do Chrome (versão 3.8.1 ou mais nova), o computador sai daqui sozinho.</div></div>
-      <table class="tbl"><thead><tr><th>Computador</th><th>Situação</th><th>Último sinal</th><th>Versão</th><th></th></tr></thead><tbody>
-      ${pcs.map(p => `<tr><td style="font-weight:600">${h(p.nome)}${p.id === meuPc() ? ' <span class="sub">(este)</span>' : ''}</td>
-        <td>${p.verificacao_desde && pcOnline(p) ? '<span class="pill er">Parado na verificação</span>' : pcOnline(p) ? '<span class="pill ok">Online</span>' : '<span class="pill na">Offline</span>'}</td>
-        <td>${quando(p.ultimo_sinal)}</td><td>${h(p.versao || '—')}</td>
-        <td style="text-align:right">${eAdmin() ? `<button type="button" class="btn s del-o" data-tirar-pc="${p.id}">Excluir</button>` : ''}</td></tr>`).join('')}
-      </tbody></table></section>` : ''}`);
-  $$('tr.click').forEach(tr => tr.onclick = () => go(tr.dataset.href));
-  $$('[data-cancelar]').forEach(bt => bt.onclick = () => go('#/acesso?esc=' + selId));
-  $$('[data-tirar-pc]').forEach(bt => bt.onclick = async () => {
-    if (await excluirPc(pcs.find(p => p.id === bt.dataset.tirarPc))) telaAcesso(params);
-  });
-  if ($('#fc')) {
-    $('#verc').onchange = e => { $('#fc [name=senha]').type = e.target.checked ? 'text' : 'password'; };
-    $('#fc').onsubmit = async e => {
-      e.preventDefault();
-      const fd = new FormData(e.target);
-      const novoId = await q(sb.rpc('salvar_contador', { p_escritorio: selId, p_id: ct.id || null, p_nome: fd.get('nome').trim(), p_cpf: fd.get('cpf').replace(/\D/g, ''), p_senha: fd.get('senha') || null }));
-      limparCache(); toast('Contador salvo.'); go(qsCont(novoId));
-    };
-    if ($('#excluirCont')) $('#excluirCont').onclick = async () => {
-      if (!confirm(`Excluir o contador ${ct.nome}? As ${nEmp[ct.id] || 0} empresas dele passam a usar o login do escritório.`)) return;
-      await q(sb.from('contadores').delete().eq('id', ct.id));
-      limparCache(); toast('Contador excluído.'); go('#/acesso?esc=' + selId);
-    };
-  }
-  if (!$('#f')) return;
-  $('#ver').onchange = e => { $('[name=senha]').type = e.target.checked ? 'text' : 'password'; };
-  $('#f').onsubmit = async e => {
-    e.preventDefault();
-    const fd = new FormData(e.target);
-    await q(sb.rpc('salvar_credencial_sefaz', { p_escritorio: selId, p_cpf: fd.get('cpf').replace(/\D/g, ''), p_senha: fd.get('senha') || null, p_nome_contador: fd.get('nome') || null }));
-    await q(sb.from('alertas').update({ resolvido_em: new Date().toISOString(), resolvido_por: st.session.user.id }).eq('escritorio_id', selId).eq('acao', 'atualizar_senha').is('resolvido_em', null));
-    if (fd.has('rodar')) await pedirExecucao(selId); else toast('Acesso salvo.');
-    telaAcesso(params);
+  if ($('#resolver-todos')) $('#resolver-todos').onclick = async () => {
+    const n = doFiltro.length, qtd = (t, um, varios) => { const x = doFiltro.filter(a => a.tipo === t).length; return x ? `${x} ${x === 1 ? um : varios}` : ''; };
+    const partes = [qtd('erro', 'erro', 'erros'), qtd('mudanca', 'mudança', 'mudanças'), qtd('aviso', 'aviso', 'avisos')].filter(Boolean).join(', ');
+    const onde = f.esc ? escs.find(e => e.id === f.esc)?.nome : eAdmin() ? 'todos os escritórios' : '';
+    if (!await confirmar(`Marcar ${n} ${n === 1 ? 'alerta' : 'alertas'} como ${n === 1 ? 'resolvido' : 'resolvidos'}?`,
+      `${partes}${onde ? ' · ' + onde : ''}. Eles saem dos abertos e continuam na aba Resolvidos.${doFiltro.some(a => a.tipo === 'erro') ? ' Os downloads com erro não são refeitos.' : ''}`, 'Marcar como resolvidos', 'p')) return;
+    // Só até o alerta mais novo da tela: o que chegou depois continua aberto.
+    let up = sb.from('alertas').update({ resolvido_em: new Date().toISOString(), resolvido_por: st.session.user.id }).is('resolvido_em', null).lte('criado_em', lista[0].criado_em);
+    if (f.tipo) up = up.eq('tipo', f.tipo);
+    if (f.esc) up = up.eq('escritorio_id', f.esc);
+    await q(up);
+    toast(`${n} ${n === 1 ? 'alerta resolvido' : 'alertas resolvidos'}.`); carregarMenu(true); rec();
   };
+  ligarAlertas(() => rec());
 }
 
 // ---------- atualizações da extensão ----------
@@ -1573,7 +1819,8 @@ async function telaRemovida(params) {
 }
 
 // ---------- rotina ----------
-async function telaRotina(id, execucaoId = null) {
+// naImportacao: a mesma tela como aba "Acesso e rotina" da Importação da Sefaz, com o login do contador junto.
+async function telaRotina(id, execucaoId = null, naImportacao = false) {
   const vez = ++st.vez;
   const execucoes = sb.from('execucoes').select('*').eq('escritorio_id', id);
   const [es, rot, exes, pcs] = await Promise.all([
@@ -1584,15 +1831,27 @@ async function telaRotina(id, execucaoId = null) {
   ]);
   if (!es) return naoEncontrado('Escritório não encontrado', 'Abra a rotina pela página do escritório.');
   const r = rot || { frequencia: 'semanal', dia_mes: 1, dias_semana: [1, 2, 3, 4, 5], horario: '06:00', periodo: 'mes_anterior', pasta_destino: 'C:\\Notas', tentativas: 3, avisar_email: true, resumo_diario: true, avisar_whatsapp: false, ativa: true };
+  const [escs, cred, conts, emps] = naImportacao ? await Promise.all([q(sb.from('escritorios').select('id,nome').order('nome')), q(sb.from('credenciais_sefaz').select('*').eq('escritorio_id', id).maybeSingle()),
+    carregarContadores(id), q(sb.from('empresas').select('codigo,razao_social,ie,uf,pasta,contador_id,acesso_df').eq('escritorio_id', id).eq('ativa', true).order('codigo'))]) : [];
+  if (vez !== st.vez) return;
+  if (naImportacao) { st.sefaz = () => telaRotina(id, execucaoId, true); st.reexibir = null; }   // formulário não se redesenha sozinho
+  const nProp = emps?.filter(e => eDF(e) && e.acesso_df === 'proprio').length, nDF = emps?.filter(eDF).length, deGO = emps?.filter(e => e.ie && !eDF(e)) || [], contaCont = k => deGO.filter(e => (e.contador_id || null) === k).length;
+  const linhaCont = (nome, c, k, qtde) => `<div class="cont-lin"><div><b>${h(nome)}</b><div class="sub">${c?.cpf ? 'CPF ' + mascCpf(c.cpf) + ' · ' : ''}${n(qtde)} ${qtde === 1 ? 'empresa' : 'empresas'}</div></div>${c ? pillContador(c) : '<span class="pill pe">Não cadastrado</span>'}<button type="button" class="btn s ${c ? '' : 'p'}" data-cont="${k}">${c ? 'Editar' : 'Cadastrar'}</button></div>`;
+  const acesso = !naImportacao ? '' : `<section class="card pad" style="display:flex;flex-direction:column;gap:14px"><h2>Acesso à Sefaz</h2>
+      <div class="sub">Goiás entra com o CPF e a senha do contador. Para mudar o contador de uma empresa, clique no acesso dela na aba Notas.</div>
+      <div>${linhaCont(cred?.nome_contador || 'Login padrão do escritório', cred, 'padrao', contaCont(null))}${(conts || []).map(c => linhaCont(c.nome, c, c.id, contaCont(c.id))).join('')}</div>
+      ${conts ? '<div><button type="button" class="btn s" data-cont="novo">+ Novo contador</button></div>' : ''}
+      ${nDF ? `<div class="proxima"><b>Distrito Federal: ${nDF} ${nDF === 1 ? 'empresa' : 'empresas'}.</b> ${nProp ? `${nProp} com certificado próprio, escolhido na hora de baixar; as outras com` : 'Entram com'} o certificado do escritório, aberto no Chrome do computador que baixa.</div>` : ''}</section>`;
   const ult = exes[0];
   const dls = ult ? await todos(() => sb.from('downloads').select('*, empresas(razao_social,ie)').eq('execucao_id', ult.id).order('empresa_id').order('id')) : [];
   const pc = pcs.find(p => p.id === ult?.pc_id);
   const nomePc = pc?.nome;
   const offline = !!pc && !pcOnline(pc);
   const EXE = { pendente: ['pe', 'Aguardando início'], aguardando_pc: ['pe', 'Aguardando o ' + (nomePc || 'computador escolhido')], rodando: ['pe', offline ? nomePc + ' offline' : nomePc ? 'Em andamento no ' + nomePc : 'Em andamento'], concluida: ['ok', 'Concluída'], com_erros: ['pe', 'Concluída com erros'], falhou: ['er', 'Falhou'] };
-  await layout(vez, 'rotina', `
-    <div class="top"><div><div class="sub"><a href="#/escritorio/${id}">${h(es.nome)}</a></div><h1>Rotina automática</h1></div><div class="filters">${seletorPc(es, pcs)}</div></div>
+  await layout(vez, naImportacao ? 'importacao' : 'rotina', `
+    ${naImportacao ? topoImportacao(escs, id, 'sefaz', seletorPc(es, pcs)) + abasSefaz('config') : `<div class="top"><div><div class="sub"><a href="#/importacao?esc=${id}">Importação</a> / ${h(es.nome)}</div><h1>Rotina automática</h1></div><div class="filters">${seletorPc(es, pcs)}</div></div>`}
     <form id="f" class="cols" style="grid-template-columns:1fr 1fr">
+      <div style="display:flex;flex-direction:column;gap:24px">${acesso}
       <section class="card pad" style="display:flex;flex-direction:column;gap:16px">
         <h2>Quando rodar</h2>
         <label class="chk"><input type="checkbox" name="ativa" ${r.ativa ? 'checked' : ''}>Rotina ligada</label>
@@ -1604,16 +1863,18 @@ async function telaRotina(id, execucaoId = null) {
         <div class="g2"><label class="f">Período das notas<select name="periodo"><option value="mes_anterior">Mês anterior</option><option value="mes_atual" ${r.periodo === 'mes_atual' ? 'selected' : ''}>Mês atual</option></select></label>
           <label class="f">Tentativas quando der erro<select name="tentativas">${[1, 2, 3, 5].map(x => `<option ${x === r.tentativas ? 'selected' : ''}>${x}</option>`).join('')}</select></label></div>
         <div class="proxima" id="proxima"></div>
-      </section>
+      </section></div>
+      <div style="display:flex;flex-direction:column;gap:24px"><div id="cdest" style="display:flex;flex-direction:column;gap:10px"></div>
       <section class="card pad" style="display:flex;flex-direction:column;gap:14px">
-        <h2>Onde salvar e quem avisar</h2>
+        <div style="display:flex;align-items:center;gap:10px"><h2 style="margin-right:auto">Onde salvar e quem avisar</h2><span id="pdrive"></span></div>
         <label class="f">Pasta mãe (onde ficam as pastas das empresas)<input name="pasta_destino" value="${h(r.pasta_destino)}" placeholder="C:\\Clientes"></label>
-        <div class="sub">Para cada empresa: usa a pasta do cadastro dela; sem pasta no cadastro, procura aqui dentro uma pasta com o código ou o nome da empresa e, se não achar, cria "código - nome". Dentro, cria a pasta do mês (ex.: 102026) com Entrada_102026.zip e Saida_102026.zip.</div>
+        <div class="proxima" id="pex"></div>
+        <div class="sub">Vale para o Google Drive e para as empresas do DF. Sem Drive, as notas de Goiás ficam no site e vão para a pasta escolhida em "Salvar neste computador". Empresa com pasta no cadastro usa a do cadastro. As pastas que já existem são usadas; só o que faltar é criado.</div>
         <label class="chk"><input type="checkbox" name="avisar_email" ${r.avisar_email ? 'checked' : ''}>Avisar por e-mail quando der erro</label>
         <label class="chk"><input type="checkbox" name="resumo_diario" ${r.resumo_diario ? 'checked' : ''}>Resumo diário: empresa, notas de entrada e de saída</label>
         <label class="chk"><input type="checkbox" name="avisar_whatsapp" ${r.avisar_whatsapp ? 'checked' : ''}>Avisar por WhatsApp</label>
         <div style="display:flex;gap:10px;justify-content:flex-end"><button type="button" class="btn" id="agora">Rodar agora</button><button class="btn p" type="submit">Salvar rotina</button></div>
-      </section>
+      </section></div>
     </form>
     <section class="card tbl-wrap">
       <div class="pad" style="padding-bottom:8px;display:flex;gap:10px;align-items:center;flex-wrap:wrap"><h2>${execucaoId ? 'Detalhes da execução' : 'Última execução'}</h2>${ult ? `<span class="pill ${EXE[ult.status][0]}">${h(EXE[ult.status][1])}</span><span class="sub">${ult.origem === 'manual' ? 'Pedida manualmente' : 'Agendada'} · ${quando(ult.solicitada_em)}${ult.competencia ? ' · ' + compNome(ult.competencia) : ''}</span>${['pendente', 'aguardando_pc', 'rodando'].includes(ult.status) ? '<button type="button" class="btn del" id="parar" style="margin-left:auto" title="Para a que está rodando e as que estão na fila deste escritório (Goiás e DF)">Parar tudo deste escritório</button>' : ''}` : ''}</div>
@@ -1651,6 +1912,7 @@ async function telaRotina(id, execucaoId = null) {
       + (nome ? 'O computador precisa estar ligado e com o Chrome aberto nesse horário; se estiver desligado, roda assim que ligar.'
               : '<b>Nenhum computador com nome:</b> dê um nome no ícone da extensão do computador que vai baixar e escolha ele em "Baixar em".');
   };
+  if (naImportacao) { const ex = emps?.find(e => e.ie && !eDF(e)); telaNacional.destinoSefaz(id, ex && { codigo: ex.codigo, nome: ex.razao_social }); }
   const mostrarFreq = () => {
     $$('[data-freq]').forEach(b => { b.classList.toggle('on', b.dataset.freq === freq); b.setAttribute('aria-pressed', b.dataset.freq === freq); });
     $('#blocoSemana').hidden = freq !== 'semanal'; $('#blocoMes').hidden = freq !== 'mensal'; proxima();
@@ -1658,10 +1920,25 @@ async function telaRotina(id, execucaoId = null) {
   $$('[data-freq]').forEach(b => b.onclick = () => { freq = b.dataset.freq; mostrarFreq(); });
   $$('[data-dia]').forEach(bt => bt.onclick = () => { bt.classList.toggle('on'); bt.setAttribute('aria-pressed', bt.classList.contains('on')); proxima(); });
   $('#f').addEventListener('change', proxima);
+  // Mostra o caminho final e se ele cai no Google Drive (a pasta do Drive no computador, ex.: G:\\Meu Drive).
+  const limpa = t => String(t || '').trim().replace(/[\\/]+$/, '');
+  const pintarPasta = () => {
+    const ex = emps?.[0], mae = limpa(ex?.pasta) || limpa($('#f').pasta_destino.value) || '(pasta mãe)', c = compPadrao(), m = c.slice(5, 7) + c.slice(0, 4);
+    const drive = /^[A-Za-z]:[\\/]+(Meu Drive|My Drive)([\\/]|$)/i.test(mae);
+    $('#pex').innerHTML = `<b>Vai ficar assim:</b><br>${h([mae, ex ? `${ex.codigo ? ex.codigo + ' - ' : ''}${ex.razao_social}` : '(empresa)', 'NOTAS', m].join('\\'))}<br><b>Entrada_${m}.zip · Saida_${m}.zip</b>${drive ? '' : '<br>Para ir para o Google Drive, use a pasta dele neste computador, por exemplo G:\\Meu Drive\\CLIENTES.'}`;
+    $('#pdrive').innerHTML = drive ? '<span class="pill ok">Google Drive</span>' : '<span class="pill na">Só no computador</span>';
+  };
+  $('#f').pasta_destino.oninput = pintarPasta; pintarPasta();
+  if (naImportacao) {
+    ligarImportacao(id);
+    $('#comp').onchange = e => { st.comp = e.target.value; };
+    $$('[data-aba]').forEach(x => x.onclick = () => { if (x.dataset.aba !== 'config') go(`#/importacao?esc=${id}${x.dataset.aba === 'downloads' ? '&aba=downloads' : ''}`); });
+    $$('[data-cont]').forEach(x => x.onclick = () => { const k = x.dataset.cont; editarContador(id, k === 'padrao' ? { ...cred, padrao: true } : conts.find(c => c.id === k) || {}); });
+  }
   ligarSeletorPc(id);
   if ($('#pc')) $('#pc').addEventListener('change', proxima);
   mostrarFreq();
-  $('#agora').onclick = async () => { await pedirExecucao(id); telaRotina(id); };
+  $('#agora').onclick = async () => { if (await baixarTodas(id)) telaRotina(id, null, naImportacao); };
   // 3.13.16: parar a execução. A extensão confere a cada 20 s e para sozinha; o que já baixou fica.
   if ($('#parar')) $('#parar').onclick = async () => {
     if (!(await confirmar('Parar tudo deste escritório?', 'Para a execução que está rodando e as que estão na fila (Goiás e DF). O computador para em até 1 minuto. O que já foi baixado continua na pasta.', 'Parar tudo'))) return;
@@ -1671,7 +1948,7 @@ async function telaRotina(id, execucaoId = null) {
       const ids = (ativas || []).map(x => x.id);
       if (ids.length) await sb.from('downloads').update({ status: 'erro', mensagem: 'Parada pelo painel' }).in('execucao_id', ids).in('status', ['fila', 'processando']);
     } catch (e) { alert('Não consegui parar: ' + (e.message || e)); return; }
-    limparCache(); telaRotina(id, execucaoId);
+    limparCache(); telaRotina(id, execucaoId, naImportacao);
   };
   $('#f').onsubmit = async e => {
     e.preventDefault();
@@ -1696,6 +1973,9 @@ function naoEncontrado(titulo, texto) {
     <a class="btn p lk" href="${eAdmin() ? '#/escritorios' : '#/'}" style="display:inline-flex;align-items:center;justify-content:center;text-decoration:none">Voltar</a></div>`);
 }
 
+// ---------- Portal Nacional (NFS-e) ----------
+const telaNacional = criarTelaNacional({ sb, st, h, $, $$, q, n, quando, toast, layout, kpi, confirmar, compOpcoes, compNome, go, semAcento, topoImportacao, ligarImportacao, limparCache, eAdmin, guardado, ehDF, faltaSefaz, carregarBase: (esc, comp) => { limparCache(); return buscarBase(esc, comp); } });
+
 // ---------- roteador ----------
 async function rota() {
   const [rp, rq] = (location.hash.slice(1) || '/').split('?');
@@ -1710,7 +1990,7 @@ async function rota() {
     $('#sair').onclick = () => sb.auth.signOut(); return;
   }
   carregarMenu();
-  st.reexibir = null;
+  st.reexibir = null; st.nacAndando = false;
   mostrarCarregando();
   const [path, qs] = (location.hash.slice(1) || '/').split('?');
   const params = new URLSearchParams(qs || '');
@@ -1719,10 +1999,13 @@ async function rota() {
     if (!p.length) return await telaPainel();
     if (p[0] === 'entregas') return await telaEntregas({ esc: params.get('esc') || '', mostrar: params.get('mostrar') || 'todas', busca: params.get('busca') || '' });
     if (p[0] === 'escritorios') return await telaEscritorios();
-    if (p[0] === 'escritorio' && p[1]) { if (params.has('f')) (st.fEsc[p[1]] = st.fEsc[p[1]] || { q: '' }).chip = params.get('f'); return await telaEscritorio(p[1], params.get('aba') || 'empresas'); }
+    if (p[0] === 'importacao') return await telaImportacao(params);
+    if (p[0] === 'relatorios') { const esc = await escritorioAtual(params); return esc == null ? undefined : await telaNacional(esc, 'relatorio'); }
+    if (p[0] === 'escritorio' && p[1]) return await telaEscritorio(p[1], params.get('aba') || 'empresas');
     if (p[0] === 'empresa' && p[1]) return await telaEmpresa(p[1], params);
+    if (p[0] === 'nacional') { params.set('fonte', 'portal'); return go('#/importacao?' + params); }   // endereço antigo
     if (p[0] === 'alertas') return await telaAlertas();
-    if (p[0] === 'acesso') return await telaAcesso(params);
+    if (p[0] === 'acesso') return go('#/importacao?' + new URLSearchParams({ ...(params.get('esc') && { esc: params.get('esc') }), aba: 'config' }));   // endereço antigo
     if (p[0] === 'atualizacoes') return await telaAtualizacoes();
     if (p[0] === 'rotina' && p[1]) return await telaRotina(p[1], params.get('execucao'));
     go('#/');
@@ -1736,7 +2019,7 @@ async function rota() {
 window.addEventListener('hashchange', rota);
 sb.auth.onAuthStateChange((evento, session) => {
   st.session = session;
-  if (!session) st.perfil = null;
+  if (!session) { st.perfil = null; st.menuP = null; limparCache(); clearTimeout(st.espera); }   // outro login não vê dados do anterior
   if (evento === 'PASSWORD_RECOVERY') return setTimeout(telaNovaSenha, 0);
   // setTimeout: não chamar o Supabase de dentro do próprio callback (evita travar)
   if (evento === 'SIGNED_IN' && st.perfil && st.perfil.user_id === session?.user?.id && root.querySelector('.app')) return;   // voltar para a aba não recarrega a tela

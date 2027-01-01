@@ -4,7 +4,7 @@
 --   • contadores: vários por escritório, senha no Vault (igual ao login do escritório).
 --   • empresas.contador_id: em branco = usa o login do escritório (Acesso à Sefaz), como antes.
 --   • extensao_obter_credencial ganha p_contador (opcional): extensões antigas continuam funcionando.
--- E cadastra o escritório RM CONTABILIDADE com os contadores e as empresas da planilha CONTROLE FISCAL RANGEL.
+-- (A carga das empresas de um escritório cliente saiu do repositório; veja o fim do arquivo.)
 
 create table if not exists public.contadores (
   id uuid primary key default gen_random_uuid(),

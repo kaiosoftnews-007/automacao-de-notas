@@ -47,6 +47,8 @@ automacao-de-notas/
 │  └─ popup.html / popup.js → janelinha do ícone (login manual, escolher escritório)
 ├─ organizador/             → script do Windows que move os ZIPs para as pastas das empresas (baixado à parte em Atualizações)
 ├─ supabase/migrations/     → SQL do banco, em ordem (0001 … 0006)
+├─ supabase/functions/nacional/ → busca das NFS-e no Portal Nacional (função do Supabase, publicada a cada push; testes em _testes/)
+├─ nacional/                → versão da mesma busca para servidor próprio. Sem uso; sai quando a do Supabase for confirmada com um A1 real
 ├─ robo/                    → robô antigo em Python (Playwright). Hoje NÃO é usado: a extensão substituiu.
 ├─ wrangler.jsonc           → configuração do Cloudflare (publica a pasta web/)
 └─ docs/MAPA-DO-PROJETO.md  → este arquivo
@@ -62,9 +64,14 @@ automacao-de-notas/
 | Painel geral (cards, tabela de escritórios) | `telaPainel` |
 | Números por competência (de onde vêm entrada/saída) | `carregarBase` (filtra `downloads` pela competência) |
 | Status de download (OK, Erro, Na fila…) | `statusDownload`, constante `ST_DL` |
-| Visão de entregas (PGDAS, EFD…) | `telaEntregas`, constantes `OBRIG`, `ST_ENT`, `CICLO` |
+| Atividades mensais (Impt. Sefaz, Impt. Portal, PGDAS, EFD…) | `telaEntregas`, `marcarAtividade`, constantes `OBRIG`, `OBRIG_CAD`, `ST_ENT`, `CICLO`; `resumoNacional` (Impt. Portal) |
 | Lista de escritórios / editar escritório | `telaEscritorios`, `editarEscritorio` |
-| Página do escritório (empresas, botões Baixar) | `telaEscritorio` |
+| Importação: topo e troca Sefaz / Portal Nacional | `telaImportacao`, `topoImportacao`, `ligarImportacao` |
+| Importação da Sefaz (empresas, botões Baixar, histórico) | `telaSefaz` |
+| Importação da Sefaz: aba Acesso e rotina (login dos contadores, pasta mãe, horário) | `telaRotina` (com `naImportacao`), `editarContador`, `escolherContador` |
+| DF: acesso por empresa e quadro do certificado próprio | site: `escolherAcessoDF`, `quadroProprios`, `extDf`; extensão: `background.js` → `entrarProprio`, `propriosDf`, `zipDaJanela` (janela anônima), `offscreen.js` |
+| Política de privacidade (link informado ao Google) | `web/privacidade.html` |
+| Escritório (cadastro das empresas e usuários) | `telaEscritorio` |
 | Botão **Baixar** / **Baixar agora** (manda para a extensão) | `pedirExecucao` |
 | Cadastro da empresa (IE, pasta mãe, entregas) | `telaEmpresa` |
 | Importar planilha Excel | `importarPlanilha` |
@@ -73,8 +80,12 @@ automacao-de-notas/
 | Contadores por empresa (cadastro, CPF e senha) | `telaAcesso` (quadro Contadores), `carregarContadores`, `pillContador` |
 | Contador da empresa / coluna e filtro Contador | `telaEmpresa` (campo `contador_id`), `telaEscritorio` |
 | Rotina (pasta mãe, período) | `telaRotina` |
+| Dados guardados, atualização automática e redesenho | `guardado`, `renovar`, `atualizarSozinho`, `redesenhar`, `limparCache` |
 | Competência padrão e lista de meses | `compPadrao`, `compOpcoes` |
 | Rotas (endereços #/…) | `rota` |
+| Importação do Portal Nacional: notas, acesso (procuração ou certificado próprio), certificados e rotina | `web/nacional.js` |
+| Relatório de NFS-e (contas, tela e PDF) | `web/relatorio-nfse.js`; tela "Relatórios importação" (`#/relatorios`) em `web/nacional.js` → `abaRelatorio`; bibliotecas do PDF em `web/vendor/` |
+| Salvar no Google Drive (conexão, pasta mãe, envio) | tela: `web/nacional.js` → `cartaoDrive`, `ligarDrive`; envio: `supabase/functions/nacional/drive.mjs` |
 
 ### Extensão — passo a passo de um download
 | Etapa | Arquivo → função |
@@ -110,6 +121,13 @@ automacao-de-notas/
 | `0003` / `0004` | Deixa a extensão registrar downloads e atualizar a execução |
 | `0005_extensao_le_login_sefaz.sql` | Função que entrega o login da Sefaz à extensão (só do escritório do usuário) |
 | `0006_pasta_da_empresa.sql` | Campo `pasta` (pasta mãe da empresa) |
+| `0039_portal_nacional.sql` | Esquema `nacional`: certificado cifrado, empresas, NFS-e e consultas (só o serviço acessa) |
+| `0040_portal_nacional_fila.sql` | Chaves do Portal Nacional no Vault e disparo da fila a cada minuto (pg_cron + pg_net) |
+| `0041_portal_nacional_certificado_proprio.sql` | Certificado por empresa, vencimento (alerta 30 dias antes) e `nacional_resumo` (Impt. Portal) |
+| `0042_portal_nacional_relatorio.sql` | Número, nomes e valores de cada NFS-e, para o relatório |
+| `0043_portal_nacional_drive.sql` | Google Drive: credencial, conta por escritório, fila de envio e arquivos salvos |
+| `0046_acesso_df.sql` | `empresas.acesso_df`: DF pelo certificado do escritório ou da própria empresa |
+| `0045_desempenho_permissoes.sql` | Permissão conferida uma vez por consulta (não por linha) e índices de downloads e alertas |
 | `0031_contadores_por_empresa.sql` | Contadores por empresa (`contadores`, `empresas.contador_id`, senha no Vault) (a carga de dados de um escritório cliente saiu do repositório) |
 
 Mudança no banco = novo arquivo `0007_….sql` aqui **e** rodar no SQL Editor do Supabase.
