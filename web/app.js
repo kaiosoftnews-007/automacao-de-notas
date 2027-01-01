@@ -1,7 +1,7 @@
-import { cnpjValido } from './cnpj.js?v=202701011730';
+import { cnpjValido } from './cnpj.js?v=202701011755';
 import { createClient } from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.49.4/+esm';
-import { SUPABASE_URL, SUPABASE_KEY } from './config.js?v=202701011730';
-import { criarTelaNacional } from './nacional.js?v=202701011730';
+import { SUPABASE_URL, SUPABASE_KEY } from './config.js?v=202701011755';
+import { criarTelaNacional } from './nacional.js?v=202701011755';
 
 const sb = createClient(SUPABASE_URL, SUPABASE_KEY);
 // Toda gravação feita pelo painel joga fora os dados guardados (guardado()), para a tela seguinte vir atualizada.
@@ -221,10 +221,8 @@ const haQuanto = t => {
 const CANCELADA = 'tela-cancelada';
 window.addEventListener('unhandledrejection', e => { if (e.reason === CANCELADA) e.preventDefault(); });
 
-async function layout(vez, ativo, conteudo) {
-  const m = await carregarMenu();
-  if (vez !== st.vez) throw CANCELADA;
-  clearTimeout(st.espera); st.desenhouEm = Date.now();
+// Menu lateral e faixas do topo (verificação, execuções em andamento, fila).
+function partesDoMenu(m, ativo) {
   const pcs = m.pcs;
   const atrasados = m.principal ? pcs.filter(p => desatualizado(p, m.principal)).length : 0;
   const parados = pcs.filter(p => p.verificacao_desde && pcOnline(p));
@@ -267,6 +265,22 @@ async function layout(vez, ativo, conteudo) {
     const pc = pcPorId(x.pc_id);
     return `${h(x.escritorios?.nome || '')} aguardando ${h(pc?.nome || 'o computador')}${pc && !pcOnline(pc) ? ' (offline)' : ''}${n > 1 ? ` (${n} pedidos)` : ''}`;
   }).join(' · ')}</div>` : '';
+  const faixas = parados.map(p => `<div class="card faixa-err"><b>${h(p.nome)} parou na verificação "Confirme que é humano".</b> Entre por acesso remoto nele e clique na caixinha da aba da Sefaz; o download continua sozinho.</div>`).join('') + faixaVivo + faixaFila;
+  return { lado, faixas };
+}
+// Telas com formulário (rotina, cadastro) não se redesenham: nelas só o menu e as faixas se atualizam.
+async function renovarFaixas() {
+  atualizouEm = Date.now();
+  if (!await renovarMenu() || st.reexibir || !$('#faixas')) return;
+  const { lado, faixas } = partesDoMenu(await st.menuP, st.ativo);
+  $('#side').innerHTML = lado; $('#faixas').innerHTML = faixas; $('#sair').onclick = async () => { await sb.auth.signOut(); };
+}
+
+async function layout(vez, ativo, conteudo) {
+  const m = await carregarMenu();
+  if (vez !== st.vez) throw CANCELADA;
+  clearTimeout(st.espera); st.desenhouEm = Date.now(); st.ativo = ativo;
+  const { lado, faixas } = partesDoMenu(m, ativo);
   const topo = `<div class="topbar">
         <button type="button" class="btn menu-btn" id="menu" aria-label="Abrir menu">☰</button>
         <button type="button" class="busca" id="abrirBusca" title="Buscar em todo o painel (Ctrl K)">${ic('M21 21l-4.3-4.3M11 18a7 7 0 100-14 7 7 0 000 14z')}<span>Buscar empresa, CNPJ, IE, escritório ou tela…</span><kbd>Ctrl K</kbd></button>
@@ -277,8 +291,7 @@ async function layout(vez, ativo, conteudo) {
   if (!root.querySelector('.app')) root.innerHTML = '<div class="app"><aside class="side" id="side"></aside><main></main></div>';
   $('#side').innerHTML = lado;
   root.querySelector('main').innerHTML = `${topo}
-      ${parados.map(p => `<div class="card faixa-err"><b>${h(p.nome)} parou na verificação "Confirme que é humano".</b> Entre por acesso remoto nele e clique na caixinha da aba da Sefaz; o download continua sozinho.</div>`).join('')}
-      ${faixaVivo}${faixaFila}
+      <div id="faixas" style="display:contents">${faixas}</div>
       ${conteudo}`;
   $('#sair').onclick = async () => { await sb.auth.signOut(); };
   $('#menu').onclick = () => $('#side').classList.toggle('open');
@@ -329,7 +342,7 @@ function redesenhar() {
   }, 80);
 }
 setInterval(() => {
-  if (Date.now() - atualizouEm >= (st.andando || st.nacAndando ? 10000 : 30000)) atualizarSozinho();
+  if (Date.now() - atualizouEm >= (st.andando || st.nacAndando ? 10000 : 30000)) { if (st.reexibir) atualizarSozinho(); else if (st.session && !document.hidden) renovarFaixas().catch(() => {}); }
 }, 10000);
 document.addEventListener('visibilitychange', () => { if (!document.hidden && Date.now() - (st.menuEm || 0) > 30000) atualizarSozinho(); });
 
