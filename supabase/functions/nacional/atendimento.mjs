@@ -9,14 +9,14 @@ const MAX_CORPO = 600_000;
 /**
  * usuarioDoToken(token) -> id do usuário, ou null · chaves() -> { cofre, fila } · emSegundoPlano(promessa) · continuar() chama a fila de novo.
  */
-export function criarAtendimento({ q, tx, chaves, origens, usuarioDoToken, emSegundoPlano, continuar, consultar, retorno, painel, buscarGoogle }) {
+export function criarAtendimento({ q, tx, chaves, origens, usuarioDoToken, emSegundoPlano, continuar, consultar, retorno, painel, buscarGoogle, armazem }) {
   let nfseP;
   const nfse = () => (nfseP ??= chaves().then(({ cofre }) => {
     const c = criarCofre(cofre);
-    const drive = criarDrive({ q, exigir, ...c, chave: cofre, montarZip, retorno, painel, ...(buscarGoogle && { buscar: buscarGoogle }) });
+    const drive = criarDrive({ q, armazem, exigir, ...c, chave: cofre, montarZip, retorno, painel, ...(buscarGoogle && { buscar: buscarGoogle }) });
     return { ...criarNfse({ q, tx, exigir, ...c, montarZip, zipResposta, pastaEmpresa, mmaaaa, aoTerminar: drive.aoTerminar, ...(consultar && { consultar }),
     moduloLiberado: async (office) => Boolean((await q('select 1 from public.escritorios where id = $1 and ativo', [office])).rows[0]) }),
-      driveVoltar: drive.voltar, driveEnviar: drive.enviar,
+      driveVoltar: drive.voltar, driveEnviar: drive.enviar, sefazEnviar: drive.enviarSefaz, sefazLimpar: drive.limparSefaz,
       drive: drive.situacao, drivecredencial: drive.salvarCredencial, driveconectar: drive.conectar, drivesalvar: drive.salvar, drivedesconectar: drive.desconectar, driveenviar: drive.enviarAgora };
   })
     .catch((e) => { nfseP = undefined; throw e; }));
@@ -29,11 +29,12 @@ export function criarAtendimento({ q, tx, chaves, origens, usuarioDoToken, emSeg
     const n = await nfse();
     const feitas = await tx(async (c) => {
       const { rows: [t] } = await c.query("select pg_try_advisory_xact_lock(hashtext('nacional_fila')) as ok");
-      return t.ok ? await n.executar() + await n.driveEnviar() : 0;
+      return t.ok ? await n.executar() + await n.driveEnviar() + await n.sefazEnviar() : 0;
     });
     if (!feitas) return;
     const { rows } = await q(`select 1 from nacional.empresas where ativa and proxima_busca <= now() + interval '5 seconds'
-      union all select 1 from nacional.drive_fila f join nacional.empresas n on n.company_id = f.company_id join nacional.drive d on d.office_id = n.office_id and not d.reconectar where f.proxima <= now() limit 1`);
+      union all select 1 from nacional.drive_fila f join nacional.empresas n on n.company_id = f.company_id join nacional.drive d on d.office_id = n.office_id and not d.reconectar where f.proxima <= now()
+      union all select 1 from nacional.sefaz_fila f join public.empresas c on c.id = f.company_id join nacional.drive d on d.office_id = c.escritorio_id and not d.reconectar where f.proxima <= now() limit 1`);
     if (rows.length) { await new Promise((ok) => setTimeout(ok, 2500)); await continuar(); }
   }
   const dispararFila = () => emSegundoPlano(rodarFila().catch((e) => console.error('falha na fila:', e.message)));
@@ -53,7 +54,8 @@ export function criarAtendimento({ q, tx, chaves, origens, usuarioDoToken, emSeg
     const caminho = new URL(req.url).pathname;
     if (req.method === 'GET' && caminho.endsWith('/saude')) {
       await chaves(); await q('select 1 from nacional.acesso limit 1');
-      return Response.json({ ok: true });
+      const site = await armazem.conferir().then(() => true, (e) => { console.error(e.message); return false; });   // guarda as notas da Sefaz
+      return Response.json({ ok: true, arquivos: site });
     }
     if (req.method === 'GET' && caminho.endsWith('/google')) return await (await nfse()).driveVoltar(new URL(req.url));
     exigir(req.method === 'POST', 'Não encontrado.', 404);
@@ -61,6 +63,11 @@ export function criarAtendimento({ q, tx, chaves, origens, usuarioDoToken, emSeg
       exigir(req.headers.get('x-fila') === (await chaves()).fila, 'Sem permissão.', 403);
       dispararFila();
       return Response.json({ ok: true }, { status: 202 });
+    }
+    if (caminho.endsWith('/limpar')) {
+      exigir(req.headers.get('x-fila') === (await chaves()).fila, 'Sem permissão.', 403);
+      await (await nfse()).sefazLimpar();
+      return Response.json({ ok: true });
     }
     const nome = /\/api\/([a-z]+)$/.exec(caminho)?.[1];
     exigir(nome && Object.hasOwn(ACOES, nome), 'Não encontrado.', 404);
@@ -72,7 +79,7 @@ export function criarAtendimento({ q, tx, chaves, origens, usuarioDoToken, emSeg
     exigir(d && typeof d === 'object' && !Array.isArray(d), 'Pedido inválido.');
     const quem = await autorizar(req, d.escritorio);
     const r = await (await nfse())[ACOES[nome]](d.escritorio, d, quem);
-    if (['buscar', 'driveenviar'].includes(nome) && r.novos) dispararFila();
+    if (['buscar', 'driveenviar'].includes(nome) && (r.novos || r.sefaz)) dispararFila();
     return r instanceof Response ? r : Response.json(r);
   }
 

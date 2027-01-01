@@ -1,6 +1,7 @@
 // Portal Nacional (NFS-e): função do Supabase usada pela tela web/nacional.js.
 import pg from 'npm:pg@8.13.1';
 import { criarAtendimento } from './atendimento.mjs';
+import { criarArmazem } from './armazem.mjs';
 
 const URL_SUPABASE = Deno.env.get('SUPABASE_URL')!;
 const CHAVE_PUBLICA = 'sb_publishable_t18I7bwPJR3vH25OhbfpDA_dB99c4sR'; // a mesma do painel
@@ -28,6 +29,10 @@ const chaves = () => (guardadas ??= q("select name, decrypted_secret from vault.
     return { cofre: m.nacional_cofre, fila: m.nacional_fila };
   }).catch((e) => { guardadas = undefined; throw e; }));
 
+// Chave do servidor: a antiga (service_role) ou a nova (sb_secret), a que o projeto tiver.
+const novas = (() => { try { return Object.values(JSON.parse(Deno.env.get('SUPABASE_SECRET_KEYS') ?? '{}')) as string[]; } catch { return []; } })();
+const armazem = criarArmazem({ url: URL_SUPABASE, chaves: [...novas, Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')].filter(Boolean) });
+
 async function usuarioDoToken(token: string) {
   const r = await fetch(`${URL_SUPABASE}/auth/v1/user`, { headers: { apikey: CHAVE_PUBLICA, authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(10_000) });
   const d = await r.json().catch(() => null);
@@ -39,6 +44,6 @@ async function continuar() {
   await r.body?.cancel();
 }
 
-Deno.serve(criarAtendimento({ q, tx, chaves, origens: ORIGENS, usuarioDoToken, continuar, painel: ORIGENS[0], retorno: `${URL_SUPABASE}/functions/v1/nacional/google`,
+Deno.serve(criarAtendimento({ q, tx, armazem, chaves, origens: ORIGENS, usuarioDoToken, continuar, painel: ORIGENS[0], retorno: `${URL_SUPABASE}/functions/v1/nacional/google`,
   // @ts-ignore EdgeRuntime só existe no Supabase
   emSegundoPlano: (p: Promise<unknown>) => EdgeRuntime.waitUntil(p) }));

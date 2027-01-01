@@ -34,7 +34,7 @@ export function partesDoDrive(caminho, livre = false) {
   return p.length ? p : null;
 }
 
-export function criarDrive({ q, exigir, cifrar, decifrar, chave, montarZip, retorno, painel, buscar = (...a) => fetch(...a) }) {
+export function criarDrive({ q, armazem, exigir, cifrar, decifrar, chave, montarZip, retorno, painel, buscar = (...a) => fetch(...a) }) {
   // ---------- conexão ----------
   const credencial = async () => {
     const { rows: [g] } = await q('select client_id, segredo_cifrado from nacional.google');
@@ -45,10 +45,12 @@ export function criarDrive({ q, exigir, cifrar, decifrar, chave, montarZip, reto
 
   async function situacao(office, _d, { admin }) {
     const [{ rows: [r] }, cred] = await Promise.all([q(`select d.*, (select count(*)::int from nacional.drive_fila f join nacional.empresas n on n.company_id = f.company_id where n.office_id = $1) as pendentes,
+      (select count(*)::int from nacional.sefaz_fila f join public.empresas c on c.id = f.company_id where c.escritorio_id = $1) as sefaz_pendentes,
+      (select f.erro from nacional.sefaz_fila f join public.empresas c on c.id = f.company_id where c.escritorio_id = $1 and f.erro is not null order by f.proxima desc limit 1) as sefaz_erro,
       (select f.erro from nacional.drive_fila f join nacional.empresas n on n.company_id = f.company_id where n.office_id = $1 and f.erro is not null order by f.proxima desc limit 1) as erro_fila
       from (select $1::uuid as id) o left join nacional.drive d on d.office_id = o.id`, [office]), credencial()]);
     return { credencial: Boolean(cred), admin, ...(admin && { retorno, client_id: cred?.id ?? null }), conectado: Boolean(r.refresh_cifrado), reconectar: Boolean(r.reconectar),
-      email: r.email, ativo: Boolean(r.ativo), pasta: r.pasta ?? '', ultimo_envio: r.ultimo_envio, erro: r.ultimo_erro ?? r.erro_fila, pendentes: r.pendentes };
+      email: r.email, ativo: Boolean(r.ativo), pasta: r.pasta ?? '', ultimo_envio: r.ultimo_envio, erro: r.ultimo_erro ?? r.erro_fila, pendentes: r.pendentes, sefaz_pendentes: r.sefaz_pendentes, sefaz_erro: r.sefaz_erro };
   }
 
   async function salvarCredencial(_office, d, { admin }) {
@@ -102,6 +104,7 @@ export function criarDrive({ q, exigir, cifrar, decifrar, chave, montarZip, reto
   async function desconectar(office) {
     const { rows: [d] } = await q('delete from nacional.drive where office_id = $1 returning email, refresh_cifrado', [office]);
     await q('delete from nacional.drive_fila f using nacional.empresas n where n.company_id = f.company_id and n.office_id = $1', [office]);
+    await q('delete from nacional.sefaz_fila f using public.empresas c where c.id = f.company_id and c.escritorio_id = $1', [office]);
     // A autorização no Google é por conta: só cancela lá se nenhum outro escritório usa a mesma.
     const outro = d && (await q('select 1 from nacional.drive where email is not distinct from $1 limit 1', [d.email])).rows.length;
     const refresh = d && !outro && decifrar(d.refresh_cifrado);
@@ -178,11 +181,18 @@ export function criarDrive({ q, exigir, cifrar, decifrar, chave, montarZip, reto
     if (partes) try { await (await abrir(office)).mae(partes); } catch (e) { exigir(!(e instanceof ErroDrive), e.message); throw e; }
     const r = await q('update nacional.drive set ativo = $2, pasta = $3, ultimo_erro = null where office_id = $1', [office, d.ativo, pasta]);
     exigir(r.rowCount, 'Conecte o Google Drive antes.');
+    if (!d.ativo) await q('delete from nacional.sefaz_fila f using public.empresas c where c.id = f.company_id and c.escritorio_id = $1', [office]);
+    else await enfileirarSefaz(office);
     if (!d.ativo) await q('delete from nacional.drive_fila f using nacional.empresas n where n.company_id = f.company_id and n.office_id = $1', [office]);
     else await q('update nacional.drive_fila f set proxima = now(), tentativas = 0 from nacional.empresas n where n.company_id = f.company_id and n.office_id = $1', [office]);
     return { ok: true, pasta };
   }
 
+  // ZIPs da Sefaz que estão no site e ainda não foram para o Drive.
+  const enfileirarSefaz = (office, comp = null) => q(`insert into nacional.sefaz_fila (company_id, competence, tipo)
+    select distinct d.empresa_id, to_char(d.competencia, 'YYYY-MM'), d.tipo from public.downloads d
+    where d.escritorio_id = $1 and d.guardado_em > now() - interval '30 days' and ($2::date = d.competencia or $2 is null and d.drive_em is null)
+    on conflict (company_id, competence, tipo) do update set proxima = now(), tentativas = 0, erro = null`, [office, comp && `${comp}-01`]);
   const enfileirarSql = (filtro) => `insert into nacional.drive_fila (company_id, competence)
     select distinct x.company_id, x.competence from nacional.documentos x join nacional.empresas n on n.company_id = x.company_id and n.cnpj = x.cnpj
     where not x.evento and (x.tomada or x.prestada) and ${filtro}
@@ -191,7 +201,8 @@ export function criarDrive({ q, exigir, cifrar, decifrar, chave, montarZip, reto
   async function enviarAgora(office, d) {
     exigir(COMP.test(d.competencia ?? ''), 'Competência inválida.');
     exigir((await q('select 1 from nacional.drive where office_id = $1 and not reconectar', [office])).rows.length, 'Conecte o Google Drive antes.');
-    return { novos: (await q(enfileirarSql('n.office_id = $1 and n.ativa and x.competence = $2'), [office, d.competencia])).rowCount };
+    const portal = (await q(enfileirarSql('n.office_id = $1 and n.ativa and x.competence = $2'), [office, d.competencia])).rowCount;
+    return { novos: portal, sefaz: (await enfileirarSefaz(office, d.competencia)).rowCount };
   }
 
   /** Chamado quando a busca de uma empresa termina. */
@@ -199,6 +210,29 @@ export function criarDrive({ q, exigir, cifrar, decifrar, chave, montarZip, reto
     and exists (select 1 from nacional.drive d where d.office_id = $3 and d.ativo and not d.reconectar)`), [empresa, comps, office]);
 
   // ---------- envio ----------
+  const mmaaaa = (c) => `${c.slice(5)}${c.slice(0, 4)}`;
+  /** Pasta mãe / empresa / NOTAS / MMAAAA: usa as que existem e cria as que faltam. */
+  async function pastaDoMes(s, partes, f) {
+    const mae = await s.mae(partes), folha = partes.at(-1);
+    const jaEhEmpresa = f.codigo && temCodigo(folha, f.codigo) || normal(folha) === normal(f.nome);
+    const emp = jaEhEmpresa ? mae : acharEmpresa(await s.pastas(mae.id), f) ?? await s.criar(mae.id, limpo(f.codigo ? `${f.codigo.trim()} - ${f.nome}` : f.nome));
+    return s.acharOuCriar((await s.acharOuCriar(emp.id, 'NOTAS')).id, mmaaaa(f.competence));
+  }
+  /** Salva um ZIP. Só atualiza arquivo que o painel salvou; os outros (Sefaz, manuais) ficam como estão. Devolve null se já estava igual. */
+  async function subir(s, destino, naPasta, { tipo, titulo, mes, empresa, salvo, assinatura, zip: gerar }) {
+    const meu = naPasta.find((x) => x.id === salvo?.file_id) ?? naPasta.find((x) => x.appProperties?.origem === ORIGEM && x.appProperties?.tipo === tipo && x.appProperties?.empresa === empresa);
+    if (meu && salvo?.assinatura === assinatura) return null;
+    let nome = `${titulo}_${mes}.zip`;
+    if (!meu) for (let k = 2; naPasta.some((x) => x.name.toUpperCase() === nome.toUpperCase()); k++) nome = `${titulo}_${mes} (${k}).zip`;
+    const zip = gerar();
+    const ini = await s.pedir(`${ENVIO}${meu ? `/${meu.id}` : ''}?uploadType=resumable&fields=id`, { method: meu ? 'PATCH' : 'POST',
+      headers: { 'content-type': 'application/json; charset=UTF-8', 'x-upload-content-type': 'application/zip', 'x-upload-content-length': String(zip.length) },
+      body: JSON.stringify(meu ? {} : { name: nome, parents: [destino.id], mimeType: 'application/zip', appProperties: { origem: ORIGEM, tipo, empresa } }) });
+    await ini.body?.cancel();
+    const local = ini.headers.get('location');
+    if (!local || new URL(local).hostname !== 'www.googleapis.com') throw new ErroDrive('O Google Drive não aceitou o envio.');
+    return (await (await s.pedir(local, { method: 'PUT', headers: { 'content-type': 'application/zip' }, body: zip })).json()).id;
+  }
   async function enviarEmpresa(s, f) {
     const { rows } = await q(`select x.chave, x.xml, x.tomada, x.prestada, ev.xml as cancelamento from nacional.documentos x
       left join lateral (select e.xml from nacional.documentos e where e.company_id = x.company_id and e.cnpj = x.cnpj and e.chave = x.chave
@@ -208,11 +242,7 @@ export function criarDrive({ q, exigir, cifrar, decifrar, chave, montarZip, reto
     // Pasta mãe: a do cadastro da empresa (se for do Drive), depois a da rotina do Portal, depois a da rotina da Sefaz.
     const partes = partesDoDrive(f.pasta) ?? partesDoDrive(s.pasta, true) ?? partesDoDrive(f.pasta_rotina);
     if (!partes) throw new ErroDrive('Informe a pasta mãe no Drive.');
-    const mae = await s.mae(partes), folha = partes.at(-1);
-    const jaEhEmpresa = f.codigo && temCodigo(folha, f.codigo) || normal(folha) === normal(f.nome);
-    const emp = jaEhEmpresa ? mae : acharEmpresa(await s.pastas(mae.id), f) ?? await s.criar(mae.id, limpo(f.codigo ? `${f.codigo.trim()} - ${f.nome}` : f.nome));
-    const mes = `${f.competence.slice(5)}${f.competence.slice(0, 4)}`;
-    const destino = await s.acharOuCriar((await s.acharOuCriar(emp.id, 'NOTAS')).id, mes);
+    const mes = mmaaaa(f.competence), destino = await pastaDoMes(s, partes, f);
 
     const salvos = new Map((await q('select tipo, file_id, assinatura from nacional.drive_arquivos where company_id = $1 and cnpj = $2 and competence = $3', [f.company_id, f.cnpj, f.competence])).rows.map((x) => [x.tipo, x]));
     let naPasta;
@@ -222,21 +252,64 @@ export function criarDrive({ q, exigir, cifrar, decifrar, chave, montarZip, reto
       if (!itens.length) continue;
       const assinatura = createHash('sha256').update(destino.id).update(itens.map((x) => x.caminho).join()).digest('hex');
       naPasta ??= await s.listar(destino.id, `mimeType != '${PASTA}'`, 'id,name,appProperties');
-      // Só atualiza arquivo que o painel salvou; os outros (Sefaz, manuais) ficam como estão.
-      const meu = naPasta.find((x) => x.id === salvos.get(tipo)?.file_id) ?? naPasta.find((x) => x.appProperties?.origem === ORIGEM && x.appProperties?.tipo === tipo && x.appProperties?.empresa === f.company_id);
-      if (meu && salvos.get(tipo)?.assinatura === assinatura) continue;
-      let nome = `${titulo}_${mes}.zip`;
-      if (!meu) for (let k = 2; naPasta.some((x) => x.name.toUpperCase() === nome.toUpperCase()); k++) nome = `${titulo}_${mes} (${k}).zip`;
-      const zip = montarZip(itens);
-      const ini = await s.pedir(`${ENVIO}${meu ? `/${meu.id}` : ''}?uploadType=resumable&fields=id`, { method: meu ? 'PATCH' : 'POST',
-        headers: { 'content-type': 'application/json; charset=UTF-8', 'x-upload-content-type': 'application/zip', 'x-upload-content-length': String(zip.length) },
-        body: JSON.stringify(meu ? {} : { name: nome, parents: [destino.id], mimeType: 'application/zip', appProperties: { origem: ORIGEM, tipo, empresa: f.company_id } }) });
-      await ini.body?.cancel();
-      const local = ini.headers.get('location');
-      if (!local || new URL(local).hostname !== 'www.googleapis.com') throw new ErroDrive('O Google Drive não aceitou o envio.');
-      const { id } = await (await s.pedir(local, { method: 'PUT', headers: { 'content-type': 'application/zip' }, body: zip })).json();
+      const id = await subir(s, destino, naPasta, { tipo, titulo, mes, empresa: f.company_id, salvo: salvos.get(tipo), assinatura, zip: () => montarZip(itens) });
+      if (!id) continue;
       await q(`insert into nacional.drive_arquivos (company_id, cnpj, competence, tipo, file_id, assinatura) values ($1, $2, $3, $4, $5, $6)
         on conflict (company_id, cnpj, competence, tipo) do update set file_id = excluded.file_id, assinatura = excluded.assinatura, enviado_em = now()`, [f.company_id, f.cnpj, f.competence, tipo, id, assinatura]);
+    }
+  }
+
+  async function pedirReconexao(office, msg, sessoes) {
+    sessoes.delete(office);
+    const r = await q('update nacional.drive set reconectar = true, ultimo_erro = $2 where office_id = $1 and not reconectar', [office, msg]);
+    if (r.rowCount) await q(`insert into public.alertas (escritorio_id, tipo, titulo, detalhe, acao) values ($1, 'erro', 'Google Drive desconectado', $2, 'google_drive')`, [office, msg]);
+  }
+
+  /** ZIPs da Sefaz guardados no site: mesma regra de pastas, um arquivo por tipo (Entrada_MMAAAA.zip, Saida_MMAAAA.zip). */
+  async function enviarSefaz() {
+    const { rows } = await q(`select f.company_id, f.competence, f.tipo, f.tentativas, c.escritorio_id as office_id, c.codigo, c.razao_social as nome, c.pasta, r.pasta_destino as pasta_rotina, a.file_id, a.assinatura
+      from nacional.sefaz_fila f join public.empresas c on c.id = f.company_id
+      join nacional.drive d on d.office_id = c.escritorio_id and not d.reconectar
+      left join public.rotinas r on r.escritorio_id = c.escritorio_id
+      left join nacional.sefaz_arquivos a on a.company_id = f.company_id and a.competence = f.competence and a.tipo = f.tipo
+      where f.proxima <= now() order by f.proxima, c.escritorio_id, f.company_id limit 3`);
+    const sessoes = new Map();
+    const marcar = (f, campos, ...extra) => q(`update public.downloads set ${campos} where id = (select id from public.downloads where empresa_id = $1 and competencia = $2::date and tipo = $3 and guardado_em is not null order by guardado_em desc limit 1)`, [f.company_id, `${f.competence}-01`, f.tipo, ...extra]);
+    for (const f of rows) {
+      try {
+        if (!sessoes.has(f.office_id)) sessoes.set(f.office_id, await abrir(f.office_id));
+        const s = sessoes.get(f.office_id);
+        const partes = partesDoDrive(f.pasta) ?? partesDoDrive(f.pasta_rotina) ?? partesDoDrive(s.pasta, true);
+        if (!partes) throw new ErroDrive('Informe a pasta mãe no Drive.');
+        const zip = Buffer.from(await armazem.baixar(`${f.office_id}/${f.competence}/${f.company_id}/${f.tipo}.zip`));
+        const destino = await pastaDoMes(s, partes, f), naPasta = await s.listar(destino.id, `mimeType != '${PASTA}'`, 'id,name,appProperties');
+        const assinatura = createHash('sha256').update(destino.id).update(zip).digest('hex');
+        const id = await subir(s, destino, naPasta, { tipo: f.tipo, titulo: f.tipo === 'entrada' ? 'Entrada' : 'Saida', mes: mmaaaa(f.competence), empresa: f.company_id, salvo: f.file_id && f, assinatura, zip: () => zip });
+        if (id) await q(`insert into nacional.sefaz_arquivos (company_id, competence, tipo, file_id, assinatura) values ($1, $2, $3, $4, $5)
+          on conflict (company_id, competence, tipo) do update set file_id = excluded.file_id, assinatura = excluded.assinatura, enviado_em = now()`, [f.company_id, f.competence, f.tipo, id, assinatura]);
+        await q('delete from nacional.sefaz_fila where company_id = $1 and competence = $2 and tipo = $3', [f.company_id, f.competence, f.tipo]);
+        await marcar(f, 'drive_em = now(), drive_erro = null');
+        await q('update nacional.drive set ultimo_envio = now(), ultimo_erro = null where office_id = $1', [f.office_id]);
+      } catch (e) {
+        if (e.semArquivo) { await q('delete from nacional.sefaz_fila where company_id = $1 and competence = $2 and tipo = $3', [f.company_id, f.competence, f.tipo]); continue; }   // já foi apagado do site
+        if (!(e instanceof ErroDrive)) console.error('falha no envio da Sefaz ao Drive:', e.message);
+        const msg = e instanceof ErroDrive ? e.message : 'Falha de conexão ao enviar para o Google Drive.';
+        await q('update nacional.sefaz_fila set proxima = now() + make_interval(mins => $4::int), tentativas = least(tentativas + 1, 100), erro = $5 where company_id = $1 and competence = $2 and tipo = $3',
+          [f.company_id, f.competence, f.tipo, ESPERAS[Math.min(f.tentativas, ESPERAS.length - 1)], `${f.nome}: ${msg}`.slice(0, 300)]);
+        await marcar(f, 'drive_erro = $4', msg.slice(0, 300));
+        if (e.reconectar) await pedirReconexao(f.office_id, msg, sessoes);
+      }
+    }
+    return rows.length;
+  }
+
+  /** Apaga do site os ZIPs da Sefaz guardados há mais de 30 dias. O que foi para o Drive ou para o computador continua lá. */
+  async function limparSefaz() {
+    for (;;) {
+      const { rows } = await q("select name from storage.objects where bucket_id = 'notas-sefaz' and updated_at < now() - interval '30 days' limit 200");
+      if (!rows.length) return;
+      await armazem.apagar(rows.map((x) => x.name));
+      if (rows.length < 200) return;
     }
   }
 
@@ -261,15 +334,11 @@ export function criarDrive({ q, exigir, cifrar, decifrar, chave, montarZip, reto
         const msg = e instanceof ErroDrive ? e.message : 'Falha de conexão com o Google Drive.';
         await q('update nacional.drive_fila set proxima = now() + make_interval(mins => $3::int), tentativas = least(tentativas + 1, 100), erro = $4 where company_id = $1 and competence = $2',
           [f.company_id, f.competence, ESPERAS[Math.min(f.tentativas, ESPERAS.length - 1)], `${f.nome}: ${msg}`.slice(0, 300)]);
-        if (e.reconectar) {
-          sessoes.delete(f.office_id);
-          const r = await q('update nacional.drive set reconectar = true, ultimo_erro = $2 where office_id = $1 and not reconectar', [f.office_id, msg]);
-          if (r.rowCount) await q(`insert into public.alertas (escritorio_id, tipo, titulo, detalhe, acao) values ($1, 'erro', 'Google Drive desconectado', $2, 'google_drive')`, [f.office_id, msg]);
-        }
+        if (e.reconectar) await pedirReconexao(f.office_id, msg, sessoes);
       }
     }
     return rows.length;
   }
 
-  return { situacao, salvarCredencial, conectar, voltar, desconectar, salvar, enviarAgora, aoTerminar, enviar };
+  return { situacao, salvarCredencial, conectar, voltar, desconectar, salvar, enviarAgora, aoTerminar, enviar, enviarSefaz, limparSefaz };
 }
