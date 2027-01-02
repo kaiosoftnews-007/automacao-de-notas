@@ -97,6 +97,23 @@
     return true;
   }
 
+  // 3.15.2 (como no Orbi): a recusa veio logo depois de pesquisar uma empresa → o erro é dela. Marca no painel e segue para a próxima.
+  async function registrarRecusa(aviso) {
+    const { exec } = await get('exec');
+    const item = exec?.rodando && exec.fila.find(i => i.etapa === 'consultando' && i.clicou && Date.now() - (i.clicouEm || 0) < 4 * 60e3);
+    if (!item) return;
+    const motivo = `A Sefaz recusou a consulta: "${aviso.trim().replace(/\s+/g, ' ').slice(0, 160)}". Confira se o contador tem acesso a esta empresa na Sefaz.`;
+    const mesmaIe = /inscri/i.test(aviso);   // a recusa é da inscrição: o outro lado (entrada ou saída) daria o mesmo erro
+    for (const i of exec.fila.filter(i => i === item || mesmaIe && i.ie === item.ie && i.etapa === 'pendente')) {
+      i.etapa = 'erro'; i.msg = motivo; i.clicou = false;
+      const corpo = { status: 'erro', mensagem: motivo.slice(0, 400) };
+      if (i.dl) await msg({ tipo: 'api', metodo: 'PATCH', caminho: `downloads?id=eq.${i.dl}`, corpo: { ...corpo, atualizado_em: new Date().toISOString() } });
+      else await msg({ tipo: 'api', metodo: 'POST', caminho: 'downloads', corpo: { empresa_id: i.empresa_id, escritorio_id: exec.escritorio.id, execucao_id: exec.execucao_id || null, competencia: exec.comp, tipo: i.tipo, ...corpo } });
+    }
+    // Zera os limites de tentativa: a volta pelo portal é por causa desta empresa, não é a extensão andando em círculo.
+    await set({ exec: { ...exec, voltas: 0, atualizado: Date.now() }, idas: {}, cliques: {}, cliquesCard: {} });
+  }
+
   await dorme(800);
   const esc = await ativo();
   if (!esc) return;
@@ -218,7 +235,13 @@
   }
 
   // 2) "Você não tem permissão" (link direto da consulta) → recomeça pelo Acesso Restrito
-  if (/n[ãa]o tem permiss[ãa]o/i.test(texto())) return irPara(PORTAL, 'voltando ao portal da Sefaz...');
+  const caixaAn = document.getElementById('an-caixa'); if (caixaAn) caixaAn.style.visibility = 'hidden';
+  const recusa = texto().split(/\r?\n/).find(l => /n[ãa]o (tem|possui) permiss[ãa]o/i.test(l));
+  if (caixaAn) caixaAn.style.visibility = '';
+  if (recusa) {
+    await registrarRecusa(recusa);
+    return irPara(PORTAL, 'voltando ao portal da Sefaz...');
+  }
 
   // 3) Acesso Restrito (menu ou quadro interno): clica em "Baixar XML NFE"
   if (location.host === 'www.sefaz.go.gov.br' && /netaccess/i.test(location.pathname)) {
