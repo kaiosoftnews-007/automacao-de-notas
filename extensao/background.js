@@ -615,8 +615,8 @@ async function abrirDf(forcar) {
   const { dfAba } = await get('dfAba');
   if (dfAba) {
     const t = await chrome.tabs.get(dfAba).catch(() => null);
-    if (t && /agencianet\.fazenda\.df\.gov\.br/.test(t.url || t.pendingUrl || '')) {
-      if (forcar) { if (/\/DEC\//i.test(t.url || '')) await chrome.tabs.reload(dfAba); else await chrome.tabs.update(dfAba, { url: DF_DEC }); }
+    if (t && /(agencianet|agnet)\.fazenda\.df\.gov\.br/.test(t.url || t.pendingUrl || '')) {
+      if (forcar || /\/\/agnet\./.test(t.url || '')) { if (/\/DEC\//i.test(t.url || '')) await chrome.tabs.reload(dfAba); else await chrome.tabs.update(dfAba, { url: DF_DEC }); }
       return;
     }
   }

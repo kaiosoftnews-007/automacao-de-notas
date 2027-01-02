@@ -1,7 +1,6 @@
 {
-  "versao": "3.17.2",
+  "versao": "3.17.3",
   "mudancas": [
-    "DF com certificado próprio: botão Cancelar na faixa de andamento, para tirar da fila e começar de novo.",
-    "Avisa quando o programa do certificado precisa ser atualizado (a versão nova troca o certificado em segundos)."
+    "Sefaz DF: quando o site volta para a página inicial, a extensão clica em Entrar e segue com o certificado."
   ]
 }

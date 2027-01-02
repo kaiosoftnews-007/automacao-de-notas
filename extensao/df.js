@@ -18,12 +18,15 @@
   // 3.17.0: com o programa do certificado instalado, clica em "entrar com certificado". O Chrome usa o certificado sem perguntar.
   async function entrarSozinho() {
     if (!(await bg({ tipo: 'dfEntraSozinho' }).catch(() => false))) return false;
-    const n = +(sessionStorage.getItem('anDfLogin') || 0); if (n >= 3) return false;
+    const n = +(sessionStorage.getItem('anDfLogin') || 0); if (n >= 4) return false;
     const visivel = e => !!(e.offsetParent || e.getClientRects().length);
     const fala = e => [e.innerText, e.value, e.title, e.alt, e.getAttribute('aria-label'), e.querySelector?.('img')?.alt].filter(Boolean).join(' ').replace(/\s+/g, ' ').trim();
-    const alvo = [...document.querySelectorAll('a,button,input[type=button],input[type=submit],input[type=image],[role=button],[onclick]')]
-      .filter(e => visivel(e) && (/certificado/i.test(fala(e)) || /certificado/i.test(e.getAttribute('href') || '')) && fala(e).length < 80 && !/instal|ajuda|manual|baixar|emiti|emiss|renov|d[úu]vida|requisito|como /i.test(fala(e)))
-      .sort((a, b) => /certificadodigital/i.test(b.getAttribute('href') || '') - /certificadodigital/i.test(a.getAttribute('href') || '') || fala(a).length - fala(b).length)[0];
+    const botoes = [...document.querySelectorAll('a,button,input[type=button],input[type=submit],input[type=image],[role=button],[onclick]')].filter(visivel);
+    const alvo = botoes
+      .filter(e => (/certificado/i.test(fala(e)) || /certificado/i.test(e.getAttribute('href') || '')) && fala(e).length < 80 && !/instal|ajuda|manual|baixar|emiti|emiss|renov|d[úu]vida|requisito|como /i.test(fala(e)))
+      .sort((a, b) => /certificadodigital/i.test(b.getAttribute('href') || '') - /certificadodigital/i.test(a.getAttribute('href') || '') || fala(a).length - fala(b).length)[0]
+      // 3.17.3: a página inicial do DF (agnet) só tem o botão "Entrar", que leva à escolha do certificado. Com campo de senha na tela, não clica.
+      || (![...document.querySelectorAll('input[type=password]')].some(visivel) && botoes.find(e => /^entrar$/i.test(fala(e))));
     if (!alvo) return false;
     sessionStorage.setItem('anDfLogin', n + 1);
     alvo.setAttribute('data-an-clicar', '1'); await bg({ tipo: 'clicar' }).catch(() => alvo.click());
