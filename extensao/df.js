@@ -142,13 +142,12 @@
       try {
         await bg({ tipo: 'dfBaixar', id: it.id, hash: p.hash });
       } catch (er) {
-        await bg({ tipo: 'dfMarcar', id: it.id, patch: { msg: er.message } }).catch(() => {});
+        // Sem internet: tenta na próxima volta. Outro problema: até 3 vezes, depois marca o erro e segue as outras empresas.
+        const semNet = navigator.onLine === false || /sem internet|failed to fetch/i.test(er.message), vezes = (it.falhas || 0) + (semNet ? 0 : 1);
+        await bg({ tipo: 'dfMarcar', id: it.id, patch: { falhas: vezes, msg: er.message, ...(vezes >= 3 ? { estado: 'erro', falhas: 0, rev: 3 } : {}) } }).catch(() => {});
         continue;
       }
-      await dorme(4000);
-      // 3.13.8: conta os XMLs do pacote (o DF não informa a quantidade) para o painel mostrar entrada/saída.
-      const c = await pag('contar', p.hash).catch(() => null);
-      if (c?.ok) await bg({ tipo: 'dfQtd', id: it.id, n: c.n }).catch(() => {});
+      await dorme(1500);
     }
     // Tira da lista do DF o que já foi baixado há mais de 15 min (libera espaço na fila de pedidos).
     itens = (await bg({ tipo: 'dfItens' })) || [];

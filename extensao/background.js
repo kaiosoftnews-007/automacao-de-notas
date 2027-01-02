@@ -47,7 +47,6 @@ async function api({ metodo = 'GET', caminho, corpo, prefer }) {
 }
 
 chrome.runtime.onMessage.addListener((m, remetente, responder) => {
-  if (m.tipo === 'offBlob') return;   // é para o offscreen.js
   (async () => {
     await fixoPronto;
     if (m.tipo === 'atualizarAgora') return abrirAtualizar();
@@ -528,7 +527,7 @@ chrome.storage.local.remove('atu'); chrome.alarms.clear('atualizacao');
 // O pedido do painel separa as empresas por UF. As do DF (pelo CNPJ) viram 4 pedidos cada
 // (NF-e/NFC-e × Emitente/Destinatário, conforme o cadastro) na fila do DEC. O DF demora (até 2 dias)
 // para liberar: a cada 5 min a extensão abre o Agênci@Net em segundo plano, baixa o que ficou pronto
-// e salva com as mesmas regras de pasta de Goiás (EMPRESA\NOTAS\MMAAAA).
+// e manda para o site, com as mesmas regras de Goiás (3.16.0).
 const DF_BASE = 'https://www2.agencianet.fazenda.df.gov.br';
 const DF_DEC = DF_BASE + '/DEC/#/';
 const soDig = t => String(t || '').replace(/\D/g, '');
@@ -575,7 +574,7 @@ async function solicitarDf(m, emps, soDf) {
   for (const e of emps) for (const tipo of ['saida', 'entrada']) {   // DF: Emitente primeiro, depois Destinatário
     if (!e[`baixar_${tipo}`]) continue;
     const mods = { 55: ['NFE'], 65: ['NFCE'] }[e.modelo] || ['NFE', 'NFCE'];
-    const faltam = mods.filter(mod => !ja.some(i => i.empresa_id === e.id && i.tipo === tipo && i.mod === mod && i.comp === comp && !['erro'].includes(i.estado)));
+    const faltam = mods.filter(mod => !ja.some(i => i.empresa_id === e.id && i.tipo === tipo && i.mod === mod && i.comp === comp && i.estado !== 'erro' && !(i.estado === 'baixado' && !i.site)));   // baixado no formato antigo (pasta) pode ser pedido de novo
     if (!faltam.length) continue;
     let dl = null;
     try {
@@ -626,6 +625,7 @@ async function linhaDf(dl) {
   const { df } = await get('df');
   const its = (df?.itens || []).filter(i => i.dl === dl);
   if (!its.length) return;
+  if (its.every(i => i.fechado)) return;   // já está no painel: não grava de novo a cada volta
   const erro = its.find(i => i.estado === 'erro');
   if (erro) return marcarDl(dl, { status: 'erro', mensagem: erro.msg?.slice(0, 400) || 'Erro no DF' }).catch(() => {});
   // 3.13.14: mostra o que aconteceu com cada modelo (ex.: "NF-e: pedido, aguardando o DF · NFC-e: DF sem notas no período").
@@ -636,36 +636,79 @@ async function linhaDf(dl) {
     const aviso = pend.find(i => i.msg)?.msg;
     return marcarDl(dl, { status: 'fila', mensagem: `${resumo}.${aviso ? ' ' + aviso : ''}` }).catch(() => {});
   }
+  // Tudo terminou: avisa o site (com Drive ligado, ele salva na pasta da empresa).
+  const todos = df.itens.filter(i => i.empresa_id === its[0].empresa_id && i.tipo === its[0].tipo && i.comp === its[0].comp && i.estado === 'baixado' && i.site);
+  if (todos.length) {
+    await marcarDl(dl, { status: 'concluido', qtd_notas: todos.reduce((t, i) => t + (i.n || 0), 0), arquivo: null, mensagem: its.some(i => i.estado === 'sem_notas') ? resumo : null,
+      partes: [...new Set(todos.map(parteDf))], guardado_em: new Date().toISOString() });
+    return mudarDf(d => { for (const i of d.itens) if (i.dl === dl) i.fechado = true; });
+  }
   if (its.every(i => i.estado === 'sem_notas')) return marcarDl(dl, { status: 'sem_notas', qtd_notas: 0, mensagem: resumo }).catch(() => {});
   const { zips } = await get('zips');
   if (!Object.keys(zips || {}).some(k => k.startsWith(dl + ':'))) marcarDl(dl, { status: 'concluido', mensagem: its.some(i => i.estado === 'sem_notas') ? resumo : null }).catch(() => {});
 }
 
+// 3.16.0: o ZIP do DF vai direto para o site, como em Goiás (não passa mais por Downloads nem pelo organizador).
+// Saída: um arquivo por modelo (saida_nfe e saida_nfce). Entrada: um só, juntando NF-e e NFC-e.
 async function baixarDf(id, hash, tab) {
-  const it = await mudarDf(d => d.itens.find(i => i.id === id));
+  const { df } = await get('df'), it = df?.itens?.find(i => i.id === id);
   if (!it) return false;
-  // 3.13.4: no DF o download sai horas depois do pedido; pega a pasta/código/nome atuais do cadastro.
-  try {
-    const [e] = await api({ caminho: `empresas?select=pasta,codigo,razao_social,escritorio_id&id=eq.${it.empresa_id}` });
-    const r = e && (await api({ caminho: `rotinas?select=pasta_destino&escritorio_id=eq.${e.escritorio_id}` }).catch(() => []))?.[0];
-    if (e) Object.assign(it, { mae: (e.pasta || r?.pasta_destino || it.mae).replace(/[\\/]+$/, ''), codigo: e.codigo || '', nome: e.razao_social || it.nome });
-  } catch (_) {}
-  const mmaaaa = it.comp.slice(5, 7) + it.comp.slice(0, 4);
-  const tipoNome = it.tipo === 'entrada' ? 'Entrada' : 'Saida';
-  const nomeArq = `NOTAS\\${mmaaaa}\\${tipoNome}_${it.mod}_${mmaaaa}.zip`;
-  const filename = `Notas Sefaz/_organizar/${it.cnpj}_${it.tipo}${it.mod}_${mmaaaa}_${crypto.randomUUID()}.zip`;
-  const guia = [`mae=${it.mae}`, `codigo=${it.codigo || ''}`, `nome=${it.nome}`, `arquivo=${nomeArq}`].join('\r\n');
-  await gravarDestino(filename + '.destino.txt', guia);
-  const limpoN = t => String(t).replace(/[\\/:*?"<>|]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 80);
-  await mudarZips(z => { z[id] = { em: Date.now() }; });
-  await marcarDl(id, { status: 'processando', arquivo: `${it.mae}\\${limpoN(it.codigo ? `${it.codigo} - ${it.nome}` : it.nome)}\\${nomeArq}`, mensagem: 'Baixando o ZIP do DF...' }).catch(() => {});
-  let url = `${DF_BASE}/DEC/BaixaPacoteConcluidoDEC?HashId=${encodeURIComponent(hash)}`;
-  if (tab?.incognito) url = await zipDaJanela(tab, hash);   // o download comum usaria o login do escritório
-  nomesDf.set(url, filename); setTimeout(() => nomesDf.delete(url), 10 * 60e3);
-  const dId = await chrome.downloads.download({ url, filename, conflictAction: 'uniquify', saveAs: false });
-  await mudarZips(z => { if (z[id]) z[id].id = dId; });
-  await mudarDf(d => { const i = d.itens.find(x => x.id === id); if (i) Object.assign(i, { estado: 'baixado', hash, baixadoEm: Date.now(), msg: null }); });
+  await marcarDl(id, { status: 'processando', mensagem: 'DF: enviando o ZIP para o site...' }).catch(() => {});
+  let zip = await zipDaJanela(tab, hash);
+  const n = lerEntradas(zip).filter(e => /\.xml$/i.test(e.nome)).length;
+  const caminho = `${it.esc || (await api({ caminho: `empresas?select=escritorio_id&id=eq.${it.empresa_id}` }))[0].escritorio_id}/${it.comp.slice(0, 7)}/${it.empresa_id}/${parteDf(it)}.zip`;
+  const par = it.tipo === 'entrada' && df.itens.find(i => i.id !== id && i.empresa_id === it.empresa_id && i.tipo === 'entrada' && i.comp === it.comp && i.mod !== it.mod && i.estado === 'baixado' && i.site);
+  if (par) {
+    const outro = await lerGuardado(caminho);
+    if (outro) zip = juntarZips(outro, zip);
+    else await mudarDf(d => { const i = d.itens.find(x => x.id === par.id); if (i) Object.assign(i, { dl: it.dl, estado: 'a_solicitar', site: false, tent: 0, msg: 'O ZIP anterior não está mais no site; pedindo de novo.' }); });
+  }
+  if (zip.length > 45e6) throw new Error('O ZIP desta empresa passa de 45 MB. Baixe este direto no site do DF.');
+  await guardarZip(caminho, emB64(zip));
+  await mudarDf(d => { const i = d.itens.find(x => x.id === id); if (i) Object.assign(i, { estado: 'baixado', site: true, fechado: false, n, hash, baixadoEm: Date.now(), msg: null }); });
+  await linhaDf(it.dl).catch(e => console.warn('linhaDf:', e.message));   // se falhar, a volta seguinte grava
   return true;
+}
+const parteDf = i => i.tipo === 'entrada' ? 'entrada' : `saida_${i.mod.toLowerCase()}`;
+function emB64(b) { let t = ''; for (let i = 0; i < b.length; i += 32768) t += String.fromCharCode.apply(null, b.subarray(i, i + 32768)); return btoa(t); }
+async function lerGuardado(caminho) {
+  const r = await fetch(`${URL_SB}/storage/v1/object/authenticated/notas-sefaz/${caminho}`, { headers: { apikey: CHAVE, Authorization: `Bearer ${await token()}` }, cache: 'no-store', signal: AbortSignal.timeout(180_000) })
+    .catch(() => { throw new Error('sem internet para ler o arquivo do site'); });
+  if (r.ok) return new Uint8Array(await r.arrayBuffer());
+  const t = await r.text();
+  if (/not.?found/i.test(t)) return null;
+  throw new Error(`o site não devolveu o arquivo (${r.status})`);
+}
+/** Arquivos de um ZIP: nome, bytes do índice e onde começa cada um. */
+function lerEntradas(b) {
+  const v = new DataView(b.buffer, b.byteOffset, b.byteLength);
+  let f = b.length - 22; while (f >= 0 && v.getUint32(f, true) !== 0x06054b50) f--;
+  if (f < 0) throw new Error('o ZIP do DF veio incompleto');
+  const n = v.getUint16(f + 10, true), fim = v.getUint32(f + 16, true), l = [];
+  if (n === 0xffff || fim === 0xffffffff) throw new Error('o ZIP do DF é grande demais para juntar');
+  for (let i = 0, o = fim; i < n; i++) {
+    if (v.getUint32(o, true) !== 0x02014b50) throw new Error('o ZIP do DF veio incompleto');
+    const tam = 46 + v.getUint16(o + 28, true) + v.getUint16(o + 30, true) + v.getUint16(o + 32, true);
+    l.push({ nome: new TextDecoder().decode(b.subarray(o + 46, o + 46 + v.getUint16(o + 28, true))), indice: b.slice(o, o + tam), de: v.getUint32(o + 42, true) });
+    o += tam;
+  }
+  const ordem = [...l].sort((a, c) => a.de - c.de);
+  ordem.forEach((e, i) => { e.ate = ordem[i + 1]?.de ?? fim; });
+  return l;
+}
+/** Junta dois ZIPs sem descompactar. Arquivo com o mesmo nome entra uma vez só. */
+function juntarZips(a, b) {
+  const nomes = new Set(), corpo = [], indice = []; let pos = 0, tam = 0;
+  for (const z of [b, a]) for (const e of lerEntradas(z)) {
+    if (nomes.has(e.nome)) continue; nomes.add(e.nome);
+    new DataView(e.indice.buffer).setUint32(42, pos, true);
+    corpo.push(z.subarray(e.de, e.ate)); indice.push(e.indice); pos += e.ate - e.de; tam += e.indice.length;
+  }
+  const fim = new Uint8Array(22), v = new DataView(fim.buffer);
+  v.setUint32(0, 0x06054b50, true); v.setUint16(8, nomes.size, true); v.setUint16(10, nomes.size, true); v.setUint32(12, tam, true); v.setUint32(16, pos, true);
+  const r = new Uint8Array(pos + tam + 22); let o = 0;
+  for (const p of [...corpo, ...indice, fim]) { r.set(p, o); o += p.length; }
+  return r;
 }
 
 // ================= 3.14.0: DF com o certificado da própria empresa =================
@@ -683,9 +726,8 @@ async function zipDaJanela(tab, hash) {
     return { b64: btoa(t) };
   } });
   if (!r?.result?.b64) throw new Error('Não consegui ler o ZIP: ' + (r?.result?.erro || 'sem resposta') + '.');
-  if (!await chrome.offscreen.hasDocument()) await chrome.offscreen.createDocument({ url: 'offscreen.html', reasons: ['BLOBS'], justification: 'Salvar o ZIP de notas baixado na janela anônima.' });
-  const { url } = await chrome.runtime.sendMessage({ tipo: 'offBlob', b64: r.result.b64 });
-  return url;
+  const t = atob(r.result.b64), b = new Uint8Array(t.length); for (let i = 0; i < t.length; i++) b[i] = t.charCodeAt(i);
+  return b;
 }
 const abaPriv = async () => { const { dfPriv } = await get('dfPriv'); return dfPriv && await chrome.tabs.get(dfPriv.aba).then(() => dfPriv, () => null); };
 const mudarPriv = async patch => { const { dfPriv } = await get('dfPriv'); if (dfPriv) await set({ dfPriv: { ...dfPriv, ...patch } }); };
@@ -765,21 +807,6 @@ const DF_PAGINA = {
     let p; inj.get('$rootScope').$apply(() => { p = inj.get('PacotesAgendadosSrv').verificarArquivoDownload({ HashId: hash }); });
     const r = await p; return { ok: r.data == -1, status: r.data };
   },
-  contar: async (hash) => {
-    const r = await fetch('/DEC/BaixaPacoteConcluidoDEC?HashId=' + encodeURIComponent(hash), { credentials: 'include' });
-    if (!r.ok) return { ok: false };
-    const b = new Uint8Array(await r.arrayBuffer()), v = new DataView(b.buffer);
-    let i = b.length - 22; while (i >= 0 && v.getUint32(i, true) !== 0x06054b50) i--;
-    if (i < 0) return { ok: false };
-    let o = v.getUint32(i + 16, true), n = 0;
-    const tot = v.getUint16(i + 10, true);
-    for (let k = 0; k < tot && v.getUint32(o, true) === 0x02014b50; k++) {
-      const ln = v.getUint16(o + 28, true), le = v.getUint16(o + 30, true), lc = v.getUint16(o + 32, true);
-      if (/\.xml$/i.test(new TextDecoder().decode(b.subarray(o + 46, o + 46 + ln)))) n++;
-      o += 46 + ln + le + lc;
-    }
-    return { ok: true, n };
-  },
   cancelar: async (hash) => {
     const inj = window.angular.element(document.querySelector('[ng-app]') || document.body).injector();
     let p; inj.get('$rootScope').$apply(() => { p = inj.get('PacotesAgendadosSrv').cancelarSolicitacaoPacote({ HashId: hash }); });
@@ -801,16 +828,6 @@ async function mensagemDf(m, remetente) {
     await linhaDf(dl); return true;
   }
   if (m.tipo === 'dfBaixar') return baixarDf(m.id, m.hash, tab);
-  if (m.tipo === 'dfQtd') {
-    // Soma NF-e + NFC-e da mesma empresa/tipo e grava no download do painel.
-    const soma = await mudarDf(d => {
-      const i = d.itens.find(x => x.id === m.id); if (!i) return null;
-      i.n = m.n;
-      return { dl: i.dl, n: d.itens.filter(x => x.dl === i.dl).reduce((t, x) => t + (x.n || 0), 0) };
-    });
-    if (soma && !String(soma.dl).startsWith('x')) await marcarDl(soma.dl, { qtd_notas: soma.n }).catch(() => {});
-    return true;
-  }
   if (m.tipo === 'dfDiag') return set({ dfDiag: { em: Date.now(), amostra: m.amostra } });
   if (m.tipo === 'dfPagina') {
     const f = DF_PAGINA[m.acao]; if (!f) throw new Error('ação desconhecida');
@@ -863,7 +880,7 @@ async function descartarParadasDf() {
   if (!dls.length) return;
   const r = await api({ caminho: `downloads?select=id,status,mensagem&id=in.(${dls.join(',')})` }) || [];
   const parados = new Set(r.filter(x => x.status === 'erro' && /Parada pelo painel/.test(x.mensagem || '')).map(x => x.id));
-  if (parados.size) await mudarDf(d => { d.itens = d.itens.filter(i => !(parados.has(i.dl) && PEND_DF.includes(i.estado))); });
+  if (parados.size) await mudarDf(d => { d.itens = d.itens.filter(i => !parados.has(i.dl)); });
 }
 
 chrome.alarms.onAlarm.addListener(async a => {

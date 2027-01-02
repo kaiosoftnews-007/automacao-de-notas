@@ -1,8 +1,8 @@
 // Portal Nacional (NFS-e): notas de serviço tomadas e prestadas. A busca roda na função do Supabase (supabase/functions/nacional).
-import { NACIONAL_URL } from './config.js?v=202701012115';
-import { cnpjValido } from './cnpj.js?v=202701012115';
-import * as pc from './pasta-pc.js?v=202701012115';
-import { resumir, relatorioHtml, gerarPdf, zipar } from './relatorio-nfse.js?v=202701012115';
+import { NACIONAL_URL } from './config.js?v=202701012215';
+import { cnpjValido } from './cnpj.js?v=202701012215';
+import * as pc from './pasta-pc.js?v=202701012215';
+import { resumir, relatorioHtml, gerarPdf, zipar } from './relatorio-nfse.js?v=202701012215';
 
 const SIT = {   // situação: [cor do selo, texto, cor da bolinha]
   importadas: ['ok', 'Com notas', 'g'], sem_movimento: ['sm', 'Sem movimento', 'z'], nao_consultada: ['na', 'Não consultada', 'z'],
@@ -351,7 +351,7 @@ export function criarTelaNacional(f) {
         <span style="flex:1;min-width:0;display:flex;align-items:center;gap:10px;padding:0 12px"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="var(--gold)" stroke-width="2" stroke-linejoin="round" aria-hidden="true"><path d="M3 6a1 1 0 011-1h5l2 3h9a1 1 0 011 1v9a1 1 0 01-1 1H4a1 1 0 01-1-1z"/></svg><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap${pasta ? '' : ';color:var(--muted)'}">${pasta ? h(pasta.name) : 'Nenhuma pasta escolhida'}</span></span>
         <span style="display:flex;align-items:center;padding:0 16px;border-left:1px solid var(--field);background:var(--soft);font-weight:600">Procurar...</span></button>
         <span class="sub" style="font-weight:400">${pasta ? 'O navegador mostra só o nome da pasta, não o caminho inteiro.' : 'Ex.: abra C:, empresas, clique em cleber e em "Selecionar pasta".'}</span></div>
-      <div class="proxima"><b>Vai ficar assim:</b><br>${h([pasta ? pasta.name : '(pasta mãe)', exemplo ? pc.nomePasta(exemplo) : '(empresa)', 'NOTAS', m].join('\\'))}<br><b>${(fonte === 'sefaz' ? ['Entrada', 'Saida'] : ['Tomadas', 'Prestadas', 'Cancelamentos']).map(t => `${t}_${m}.zip`).join(' · ')}</b></div>
+      <div class="proxima"><b>Vai ficar assim:</b><br>${h([pasta ? pasta.name : '(pasta mãe)', exemplo ? pc.nomePasta(exemplo) : '(empresa)', 'NOTAS', m].join('\\'))}<br><b>${(fonte === 'sefaz' ? ['Entrada', 'Saida'] : ['Tomadas', 'Prestadas', 'Cancelamentos']).map(t => `${t}_${m}.zip`).join(' · ')}</b>${fonte === 'sefaz' && exemplo?.df ? `<br>No DF, a saída vem em dois: <b>Saida_NFE_${m}.zip · Saida_NFCE_${m}.zip</b>` : ''}</div>
       <div class="sub">Usa as pastas que já existem e cria só as que faltarem. Não substitui nada: arquivo com o mesmo nome e conteúdo diferente é salvo como "(2)".</div>
       ${pasta ? `<div><button type="button" class="btn p" id="pcsalvar">Baixar ${compNome(st.comp)} neste computador</button></div>` : ''}<div id="pcand" style="display:flex;flex-direction:column;gap:10px"></div>`;
     pintarPc();
@@ -367,10 +367,11 @@ export function criarTelaNacional(f) {
   }
   async function daSefaz(esc, mes) {
     const b = await f.carregarBase(esc, mes + '-01', true), vale = Date.now() - 30 * 86400000;
-    const goias = b.empresas.filter(e => e.ie && !f.ehDF(e));
-    const zips = e => [['entrada', 'Entrada'], ['saida', 'Saida']].filter(([t]) => { const d = b.dlMap[e.id + t]; return d?.status === 'concluido' && d.guardado_em && new Date(d.guardado_em) > vale; });
-    return { faltam: goias.filter(e => f.faltaSefaz(b, e)).map(e => e.razao_social),
-      empresas: goias.map(e => ({ id: e.id, codigo: e.codigo, nome: e.razao_social, zips: zips(e) })).filter(e => e.zips.length),
+    const emps = b.empresas.filter(e => e.ie || f.ehDF(e)), TIT = { entrada: 'Entrada', saida: 'Saida', saida_nfe: 'Saida_NFE', saida_nfce: 'Saida_NFCE' };
+    // No DF a saída tem dois arquivos (partes). O que foi para o Google Drive já saiu do site.
+    const zips = e => ['entrada', 'saida'].flatMap(t => { const d = b.dlMap[e.id + t]; return d?.status === 'concluido' && d.guardado_em && !d.drive_em && new Date(d.guardado_em) > vale ? d.partes || [t] : []; }).map(t => [t, TIT[t]]);
+    return { faltam: emps.filter(e => f.faltaSefaz(b, e)).map(e => e.razao_social),
+      empresas: emps.map(e => ({ id: e.id, codigo: e.codigo, nome: e.razao_social, zips: zips(e) })).filter(e => e.zips.length),
       baixar: async (e, tipo) => { const { data, error } = await sb.storage.from('notas-sefaz').download(`${esc}/${mes}/${e.id}/${tipo}.zip`); if (error) throw new Error('Não consegui baixar o ZIP do site. Tente de novo.'); return new Uint8Array(await data.arrayBuffer()); } };
   }
   async function salvarNoPc(esc, pasta, fonte) {
@@ -397,7 +398,7 @@ export function criarTelaNacional(f) {
       return cartaoPc(exemplo, esc, 'sefaz');
     }
     cx.innerHTML = `<section class="card pad" style="display:flex;flex-direction:column;gap:14px"><div style="display:flex;align-items:center;gap:10px"><h2 style="margin-right:auto">Salvar no Google Drive</h2><span class="pill ${d.reconectar ? 'er' : 'ok'}">${d.reconectar ? 'Desconectado' : 'Conectado'}</span></div>
-      <div class="sub">${h(d.email || 'Conta conectada')} · a mesma conexão do Portal Nacional. A extensão manda as notas de Goiás para o site e o site salva na pasta da empresa, em NOTAS e no mês.</div>
+      <div class="sub">${h(d.email || 'Conta conectada')} · a mesma conexão do Portal Nacional. As notas vão direto para a pasta da empresa, em NOTAS e no mês, e não ficam guardadas no site.${exemplo?.df ? ' No DF, a saída vem em dois arquivos: Saida_NFE e Saida_NFCE.' : ''}</div>
       ${d.sefaz_erro ? `<div class="msg err">${h(d.sefaz_erro)}</div>` : ''}<div class="sub">${d.sefaz_pendentes ? `${plural(d.sefaz_pendentes, 'arquivo na fila', 'arquivos na fila')} para o Drive.` : 'Nenhum arquivo na fila.'}</div>
       <div><a class="btn s" style="display:inline-flex;align-items:center;text-decoration:none" href="${ligar}">${d.reconectar ? 'Conectar de novo' : 'Configurar o Drive'}</a></div></section>`;
   }

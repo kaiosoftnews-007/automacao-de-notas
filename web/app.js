@@ -1,7 +1,7 @@
-import { cnpjValido } from './cnpj.js?v=202701012115';
+import { cnpjValido } from './cnpj.js?v=202701012215';
 import { createClient } from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.49.4/+esm';
-import { SUPABASE_URL, SUPABASE_KEY } from './config.js?v=202701012115';
-import { criarTelaNacional } from './nacional.js?v=202701012115';
+import { SUPABASE_URL, SUPABASE_KEY } from './config.js?v=202701012215';
+import { criarTelaNacional } from './nacional.js?v=202701012215';
 
 const sb = createClient(SUPABASE_URL, SUPABASE_KEY);
 // Toda gravação feita pelo painel joga fora os dados guardados (guardado()), para a tela seguinte vir atualizada.
@@ -616,7 +616,7 @@ async function resumoNacional(comp) {
 async function buscarBase(escritorioId, comp) {
   const doEsc = c => escritorioId ? c.eq('escritorio_id', escritorioId) : c;
   const emp = () => doEsc(sb.from('empresas').select('*').eq('ativa', true)).order('razao_social').order('id');
-  const dl = () => doEsc(sb.from('downloads').select('empresa_id,tipo,status,qtd_notas,mensagem,atualizado_em,guardado_em,drive_em,drive_erro').eq('competencia', comp)).order('atualizado_em').order('id');
+  const dl = () => doEsc(sb.from('downloads').select('empresa_id,tipo,status,qtd_notas,mensagem,atualizado_em,guardado_em,drive_em,drive_erro,partes').eq('competencia', comp)).order('atualizado_em').order('id');
   const [escritorios, empresas, downloads, entregas, nacional] = await Promise.all([
     parte('escs', () => q(sb.from('escritorios').select('*').order('nome'))),
     parte('emps|' + (escritorioId || '*'), () => todos(emp)), todos(dl),
@@ -656,9 +656,9 @@ function statusDownload(b, emp) {
   if (lista.some(x => x.status === 'sem_notas')) return ['pe', 'Atenção'];
   return ['ok', 'OK'];
 }
-// Falta importar da Sefaz neste mês? Em Goiás só vale o que já está no site (extensão 3.15.0); o DF continua indo para a pasta.
+// Falta importar da Sefaz neste mês? Só vale o que já foi para o site (Goiás desde a extensão 3.15.0, DF desde a 3.16.0).
 const faltaSefaz = (b, e) => baixaSefaz(e) && ['entrada', 'saida'].some(t => { const d = b.dlMap[e.id + t];
-  return e['baixar_' + t] && !(d && (d.status === 'sem_notas' || d.status === 'concluido' && (ehDF(e) || d.guardado_em))); });
+  return e['baixar_' + t] && !(d && (d.status === 'sem_notas' || d.status === 'concluido' && d.guardado_em)); });
 const ieOuCnpj = e => e.ie || String(e.cnpj || '').replace(/\D/g, '');
 // "Baixar todas": se parte do mês já foi importada, pergunta se continua de onde parou ou refaz tudo.
 async function baixarTodas(escId, soContinuar = false) {
@@ -1208,7 +1208,7 @@ async function telaSefaz(id, aba = 'empresas') {
     if (l === 'Na fila') { const d = ds.find(x => ['fila', 'processando'].includes(x.status)); return linha(`${d.mensagem || (d.status === 'processando' ? 'Baixando…' : 'Na fila, esperando a vez')} · ${haQuanto(d.atualizado_em)}`); }
     if (semMovTudo(b, e)) return linha('Sem notas de entrada nem de saída no mês');
     if (l === 'Atenção') return linha('Um dos lados veio sem notas · ' + quando(ult.atualizado_em));
-    if (c === 'ok' && !eDF(e) && ult.guardado_em) {
+    if (c === 'ok' && ult.guardado_em) {
       const cz = ds.filter(x => x.status === 'concluido'), fim = new Date(new Date(ult.guardado_em).getTime() + 30 * 86400000), errD = cz.find(x => x.drive_erro && !x.drive_em);
       if (cz.every(x => x.drive_em)) return linha('Salvo no Google Drive · ' + quando(ult.drive_em || cz[0].drive_em));
       if (errD) return linha('No site, mas não foi para o Drive: ' + errD.drive_erro, 'er-t');
@@ -1254,7 +1254,7 @@ async function telaSefaz(id, aba = 'empresas') {
   const chipErro = 'data-ir-chip="erro" title="Mostrar as empresas com erro"';
   await layout(vez, 'importacao', `${topoImportacao(b.escritorios, id, 'sefaz', `${seletorPc(es, pcs)}
         <button type="button" class="btn p" id="baixar" title="Baixar as notas de todas as empresas deste escritório">▶ Baixar todas</button>
-        <button type="button" class="btn o" id="paraPc" title="Copia para a pasta deste computador as notas de Goiás que já estão no site. Não abre a Sefaz.">Baixar neste computador</button>`)}
+        <button type="button" class="btn o" id="paraPc" title="Copia para a pasta deste computador as notas que já estão no site. Não abre a Sefaz.">Baixar neste computador</button>`)}
     ${abasSefaz(aba)}
     ${parou}
     ${goias.some(e => !e.contador_id) && (!cred || cred.situacao === 'recusada') ? `<section class="card run" style="grid-template-columns:1fr auto"><div><div class="t">${cred ? 'A Sefaz recusou a senha do contador' : 'Falta o login do contador'}</div><div class="d">${cred ? 'Atualize a senha para voltar a baixar.' : 'Sem ele, as notas de Goiás não são baixadas.'}</div></div><button type="button" class="btn s p" data-aba="config">Configurar</button></section>` : ''}
@@ -1302,7 +1302,7 @@ async function telaSefaz(id, aba = 'empresas') {
     fundo.innerHTML = `<div class="card modal" role="dialog" aria-modal="true" aria-label="Baixar neste computador" style="max-width:620px;max-height:90vh;overflow:auto"><div id="cdest" style="display:flex;flex-direction:column;gap:10px"><div class="empty">Carregando…</div></div><div style="display:flex;justify-content:flex-end"><button type="button" class="btn" id="pcfechar">Fechar</button></div></div>`;
     document.body.appendChild(fundo);
     fundo.querySelector('#pcfechar').onclick = () => fundo.remove(); fundo.onkeydown = e => { if (e.key === 'Escape') fundo.remove(); }; fundo.querySelector('#pcfechar').focus();
-    telaNacional.destinoSefaz(id, goias[0] && { codigo: goias[0].codigo, nome: goias[0].razao_social });
+    const ex = goias[0] || b.empresas.find(eDF); telaNacional.destinoSefaz(id, ex && { codigo: ex.codigo, nome: ex.razao_social, df: noDF > 0 });
   };
   $('#baixar').onclick = () => baixarTodas(id);
   if ($('#continuar')) $('#continuar').onclick = () => baixarTodas(id, true);
@@ -1739,7 +1739,7 @@ async function telaAtualizacoes() {
     </div>` : ''}
     <section class="card pad" style="display:flex;align-items:center;gap:20px;flex-wrap:wrap">
       <div style="width:52px;height:52px;border-radius:10px;background:#E8EDF4;display:flex;align-items:center;justify-content:center"><svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="#1F3864" stroke-width="2" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg></div>
-      <div style="flex:1;min-width:260px"><h2>Organizador de pastas</h2><div class="sub" style="margin-top:4px">Move os ZIPs da pasta Downloads para a pasta de cada empresa. Instale em cada computador que baixa notas: extraia e rode <b>INSTALAR-ORGANIZADOR.bat</b>. Para a correção da SEFAZ-DF, instale o Organizador atualizado antes de atualizar a extensão no mesmo computador.</div></div>
+      <div style="flex:1;min-width:260px"><h2>Organizador de pastas</h2><div class="sub" style="margin-top:4px">Desde a extensão 3.16.0 não é mais necessário: as notas vão direto para o site ou para o Google Drive. Só serve para terminar de mover ZIPs baixados antes disso.</div></div>
       <button type="button" class="btn o" style="padding:0 18px" id="baixar-org">Baixar organizador (.zip)</button>
     </section>
     <div class="cols">
@@ -1869,7 +1869,7 @@ async function telaRotina(id, execucaoId = null, naImportacao = false) {
         <div style="display:flex;align-items:center;gap:10px"><h2 style="margin-right:auto">Onde salvar e quem avisar</h2><span id="pdrive"></span></div>
         <label class="f">Pasta mãe (onde ficam as pastas das empresas)<input name="pasta_destino" value="${h(r.pasta_destino)}" placeholder="C:\\Clientes"></label>
         <div class="proxima" id="pex"></div>
-        <div class="sub">Vale para o Google Drive e para as empresas do DF. Sem Drive, as notas de Goiás ficam no site e vão para a pasta escolhida em "Salvar neste computador". Empresa com pasta no cadastro usa a do cadastro. As pastas que já existem são usadas; só o que faltar é criado.</div>
+        <div class="sub">Vale para o Google Drive. Sem Drive, as notas ficam no site por 30 dias e vão para a pasta escolhida em "Salvar neste computador". Empresa com pasta no cadastro usa a do cadastro. As pastas que já existem são usadas; só o que faltar é criado.</div>
         <label class="chk"><input type="checkbox" name="avisar_email" ${r.avisar_email ? 'checked' : ''}>Avisar por e-mail quando der erro</label>
         <label class="chk"><input type="checkbox" name="resumo_diario" ${r.resumo_diario ? 'checked' : ''}>Resumo diário: empresa, notas de entrada e de saída</label>
         <label class="chk"><input type="checkbox" name="avisar_whatsapp" ${r.avisar_whatsapp ? 'checked' : ''}>Avisar por WhatsApp</label>
@@ -1912,7 +1912,7 @@ async function telaRotina(id, execucaoId = null, naImportacao = false) {
       + (nome ? 'O computador precisa estar ligado e com o Chrome aberto nesse horário; se estiver desligado, roda assim que ligar.'
               : '<b>Nenhum computador com nome:</b> dê um nome no ícone da extensão do computador que vai baixar e escolha ele em "Baixar em".');
   };
-  if (naImportacao) { const ex = emps?.find(e => e.ie && !eDF(e)); telaNacional.destinoSefaz(id, ex && { codigo: ex.codigo, nome: ex.razao_social }); }
+  if (naImportacao) { const ex = emps?.find(e => e.ie && !eDF(e)) || emps?.find(eDF); telaNacional.destinoSefaz(id, ex && { codigo: ex.codigo, nome: ex.razao_social, df: emps.some(eDF) }); }
   const mostrarFreq = () => {
     $$('[data-freq]').forEach(b => { b.classList.toggle('on', b.dataset.freq === freq); b.setAttribute('aria-pressed', b.dataset.freq === freq); });
     $('#blocoSemana').hidden = freq !== 'semanal'; $('#blocoMes').hidden = freq !== 'mensal'; proxima();

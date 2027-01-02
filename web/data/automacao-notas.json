@@ -1,8 +1,8 @@
 {
-  "versao": "3.15.2",
+  "versao": "3.16.0",
   "mudancas": [
-    "Sefaz disse que não tem permissão para a empresa? Marca o erro no painel na hora, com a mensagem da Sefaz, e segue para a próxima.",
-    "Tela da Sefaz que volta em branco é refeita em 30 segundos, em vez de esperar 3 minutos.",
-    "\"Sem notas\" só é aceito quando a Sefaz pesquisou de verdade a inscrição da empresa."
+    "Sefaz DF: as notas vão direto para o site, como em Goiás, sem passar por Downloads nem pelo organizador. Com Google Drive, vão para a pasta da empresa.",
+    "No DF, a saída vem em dois arquivos (NF-e e NFC-e) e a entrada em um só.",
+    "Erro em uma empresa do DF não para as outras: tenta até 3 vezes, marca o erro e segue."
   ]
 }
