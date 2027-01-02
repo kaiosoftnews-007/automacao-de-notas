@@ -1,8 +1,8 @@
 // Portal Nacional (NFS-e): notas de serviço tomadas e prestadas. A busca roda na função do Supabase (supabase/functions/nacional).
-import { NACIONAL_URL } from './config.js?v=202701012345';
-import { cnpjValido } from './cnpj.js?v=202701012345';
-import * as pc from './pasta-pc.js?v=202701012345';
-import { resumir, relatorioHtml, gerarPdf, zipar } from './relatorio-nfse.js?v=202701012345';
+import { NACIONAL_URL } from './config.js?v=202701012350';
+import { cnpjValido } from './cnpj.js?v=202701012350';
+import * as pc from './pasta-pc.js?v=202701012350';
+import { resumir, relatorioHtml, gerarPdf, zipar } from './relatorio-nfse.js?v=202701012350';
 
 const SIT = {   // situação: [cor do selo, texto, cor da bolinha]
   importadas: ['ok', 'Com notas', 'g'], sem_movimento: ['sm', 'Sem movimento', 'z'], nao_consultada: ['na', 'Não consultada', 'z'],
