@@ -1,7 +1,8 @@
 {
-  "versao": "3.15.0",
+  "versao": "3.15.1",
   "mudancas": [
-    "Sefaz Goiás: as notas vão direto para o site, sem passar pela pasta Downloads. Com Google Drive, o site salva na pasta da empresa; sem Drive, você baixa em qualquer computador.",
-    "Se der erro de internet ou da Sefaz, a importação para e avisa. Ao continuar, segue da empresa que parou, sem recomeçar do zero."
+    "Erro em uma empresa não para mais as outras: marca o erro, pula e segue. Só para tudo se o computador ficar sem internet.",
+    "Confere a inscrição estadual logo antes de pesquisar e preenche de novo se a tela da Sefaz tiver limpado (\"Inscrição estadual é obrigatória\").",
+    "Não insiste na mesma empresa: até 3 minutos por consulta e até 10 minutos esperando a Sefaz gerar o arquivo."
   ]
 }

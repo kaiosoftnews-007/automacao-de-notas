@@ -402,15 +402,26 @@ async function enviarParada() {
   } catch (e) { console.warn('parada:', e.message); }
   return true;
 }
-// Importação sem nenhum avanço há 20 min (internet caiu, página travada): para e avisa. Esperando a verificação humana, não conta.
+// Importação sem nenhum avanço há 20 min (página travada): marca o erro, pula e reabre a Sefaz (3.15.1). Se travar de novo sem nada ter andado, para e avisa. Esperando a verificação humana, não conta.
 async function vigiar() {
   const { pedido, exec, verifEm, reabriuEm } = await get(['pedido', 'exec', 'verifEm', 'reabriuEm']);
   if (!exec?.rodando || exec.verif || verifEm || pedido) return;
   if (Date.now() - Math.max(exec.atualizado || 0, reabriuEm || 0) < 20 * 60e3) return;
   const item = exec.fila.find(i => ['consultando', 'pedindo', 'pedido'].includes(i.etapa)) || exec.fila.find(i => i.etapa === 'pendente');
   if (!item) return;
+  const motivo = 'Ficou 20 minutos sem resposta (Sefaz fora do ar ou login).';
+  const prontos = exec.fila.filter(i => ['baixado', 'sem_notas'].includes(i.etapa)).length;
+  if (exec.travou !== prontos) {
+    for (const i of exec.fila.filter(i => i === item || i.etapa === 'pedido')) {
+      Object.assign(i, { etapa: 'erro', msg: motivo });
+      if (i.dl) await api({ metodo: 'PATCH', caminho: `downloads?id=eq.${i.dl}`, corpo: { status: 'erro', mensagem: motivo, atualizado_em: new Date().toISOString() } });
+    }
+    await set({ exec: { ...exec, travou: prontos, fase: 'consultas', tentHist: 0, voltas: 0, histAberto: false, atualizado: Date.now() }, reabriuEm: Date.now(), login: {}, idas: {} });
+    const [aba] = await chrome.tabs.query({ url: ABAS_GO });
+    if (aba) await chrome.tabs.update(aba.id, { url: SEFAZ_INICIO }); else await chrome.tabs.create({ url: SEFAZ_INICIO, active: false });
+    return;
+  }
   if (item.etapa === 'consultando') Object.assign(item, { etapa: 'pendente', clicou: false });
-  const motivo = 'Ficou 20 minutos sem resposta (internet, Sefaz fora do ar ou login).';
   await set({ exec: { ...exec, rodando: false, msg: `Parou em ${item.nome} · ${item.tipo}. ${motivo}` } });
   await registrarParada({ execucao_id: exec.execucao_id || null, empresa: item.nome, lado: item.tipo, motivo, dls: exec.fila.filter(i => i.dl && (i === item || i.etapa === 'pedido')).map(i => i.dl) });
 }
