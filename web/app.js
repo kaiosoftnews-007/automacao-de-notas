@@ -1,7 +1,7 @@
-import { cnpjValido } from './cnpj.js?v=202701012358';
+import { cnpjValido } from './cnpj.js?v=202701020005';
 import { createClient } from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.49.4/+esm';
-import { SUPABASE_URL, SUPABASE_KEY } from './config.js?v=202701012358';
-import { criarTelaNacional } from './nacional.js?v=202701012358';
+import { SUPABASE_URL, SUPABASE_KEY } from './config.js?v=202701020005';
+import { criarTelaNacional } from './nacional.js?v=202701020005';
 
 const sb = createClient(SUPABASE_URL, SUPABASE_KEY);
 // Toda gravação feita pelo painel joga fora os dados guardados (guardado()), para a tela seguinte vir atualizada.
@@ -1137,7 +1137,15 @@ async function quadroProprios(escritorioId) {
     if ($('#dfconf')) { $('#dfconf').onclick = () => extDf('dfConfig').catch(e => toast(e.message)); $('#dfok').onclick = () => quadroProprios(escritorioId); }
     return;
   }
-  if (r.sozinho) { if ($('#dfprop')) $('#dfprop').innerHTML = ''; return; }   // entra sozinha: a situação já aparece na tabela
+  if (r.sozinho) {   // entra sozinha: só uma faixa com o que está rodando agora (a situação de cada uma está na tabela)
+    const el = $('#dfprop'); if (!el) return;
+    const agora = lista.find(x => x.aberta), fila = lista.filter(x => x.pedir && !x.aberta).length, mais = fila ? `${fila} ${fila === 1 ? 'empresa' : 'empresas'} na fila` : '';
+    el.innerHTML = !agora && !fila ? '' : `<div class="card run"><div class="spin${agora ? '' : ' pausado'}" aria-hidden="true"></div><div style="min-width:0">
+      <div class="t">${agora ? `DF em andamento · ${h(agora.nome)}` : 'DF: preparando a próxima empresa'}</div>
+      <div class="d">${agora ? ['Com o certificado da empresa', mais].filter(Boolean).join(' · ') + '. Se aparecer "Confirme que é humano", clique na caixinha.' : `${mais}. A troca de certificado pode levar até 17 minutos.`}</div></div></div>`;
+    clearTimeout(st.dfProp); st.dfProp = setTimeout(() => { if (el.isConnected) quadroProprios(escritorioId); }, 15000);
+    return;
+  }
   pintar('DF: entre com o certificado de cada empresa', `<div class="sub">Abre uma janela anônima do Chrome. Escolha o certificado da empresa e marque a verificação, se ela pedir. A extensão faz o resto, uma empresa por vez.</div>
     <div>${lista.map(x => `<div class="cont-lin"><div><b>${h((x.codigo ? x.codigo + ' - ' : '') + x.nome)}</b><div class="sub">${x.pedir ? 'Falta pedir as notas' : `Pedido feito ${haQuanto(x.desde)}. O DF pode levar até 2 dias para liberar; entre de novo para baixar.`}</div></div>
       ${x.aberta ? '<span class="pill mu">Janela aberta</span>' : ''}<button type="button" class="btn s ${x.pedir && !x.aberta ? 'p' : ''}" data-cert="${h(x.cert)}">${x.aberta ? 'Ir para a janela' : x.pedir ? 'Entrar com o certificado' : 'Ver se liberou'}</button></div>`).join('')}</div>`);
