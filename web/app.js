@@ -1,7 +1,7 @@
-import { cnpjValido } from './cnpj.js?v=202701020035';
+import { cnpjValido } from './cnpj.js?v=202701020050';
 import { createClient } from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.49.4/+esm';
-import { SUPABASE_URL, SUPABASE_KEY } from './config.js?v=202701020035';
-import { criarTelaNacional } from './nacional.js?v=202701020035';
+import { SUPABASE_URL, SUPABASE_KEY } from './config.js?v=202701020050';
+import { criarTelaNacional } from './nacional.js?v=202701020050';
 
 const sb = createClient(SUPABASE_URL, SUPABASE_KEY);
 // Toda gravação feita pelo painel joga fora os dados guardados (guardado()), para a tela seguinte vir atualizada.
@@ -1152,7 +1152,7 @@ async function quadroProprios(escritorioId) {
     const agora = lista.find(x => x.aberta), fila = lista.filter(x => x.pedir && !x.aberta).length, mais = fila ? `${fila} ${fila === 1 ? 'empresa' : 'empresas'} na fila` : '';
     el.innerHTML = !agora && !fila ? '' : `<div class="card run"><div class="spin${agora ? '' : ' pausado'}" aria-hidden="true"></div><div style="min-width:0">
       <div class="t">${agora ? `DF em andamento · ${h(agora.nome)}` : 'DF: preparando a próxima empresa'}</div>
-      <div class="d">${agora ? ['Com o certificado da empresa', mais].filter(Boolean).join(' · ') + '. Se aparecer "Confirme que é humano", clique na caixinha.' : `${mais}. ${(r.programa || 1) < VERSAO_PROGRAMA ? 'A troca de certificado pode levar até 17 minutos. Para ser na hora, <a href="#/certificados">atualize o programa</a>.' : 'Trocando o certificado.'}`}</div></div><button type="button" class="btn s del-o" id="dfcancelar" style="white-space:nowrap">Cancelar</button></div>`;
+      <div class="d">${agora ? ['Com o certificado da empresa', mais].filter(Boolean).join(' · ') + '. Se aparecer "Confirme que é humano", clique na caixinha.' : `${mais}. ${(r.programa || 1) < VERSAO_PROGRAMA ? 'Falta <a href="#/certificados">atualizar o programa do certificado</a> neste computador.' : 'Trocando o certificado.'}`}</div></div><button type="button" class="btn s del-o" id="dfcancelar" style="white-space:nowrap">Cancelar</button></div>`;
     if ($('#dfcancelar')) $('#dfcancelar').onclick = () => cancelarProprios(escritorioId);
     clearTimeout(st.dfProp); st.dfProp = setTimeout(() => { if (el.isConnected) quadroProprios(escritorioId); }, 15000);
     return;
@@ -1655,7 +1655,7 @@ async function telaAlertas(f = { aba: 'abertos', tipo: '', esc: '' }) {
 }
 
 // ---------- programa do certificado (Sefaz DF sem perguntar o certificado) ----------
-const VERSAO_PROGRAMA = 2;
+const VERSAO_PROGRAMA = 3;
 const ARQ_PROGRAMA = ['INSTALAR.bat', 'DESINSTALAR.bat', 'instalar.ps1', 'programa.ps1', 'programa.bat'];
 async function baixarPrograma(idExtensao) {
   const { default: JSZip } = await import('https://cdn.jsdelivr.net/npm/jszip@3.10.1/+esm');
@@ -1692,7 +1692,7 @@ async function telaCertificados() {
   await layout(vez, 'certificados', `
     <div class="top"><div><h1>Certificados</h1><div class="sub">Para o Chrome entrar na Sefaz DF sem perguntar o certificado</div></div></div>
     <section class="card pad" style="display:flex;align-items:center;gap:20px;flex-wrap:wrap"><div style="flex:1;min-width:260px"><h2>Este computador${nome ? ': ' + h(nome) : ''} ${x?.programa ? `<span class="pill ${velho ? 'pe' : 'ok'}" style="margin-left:6px">${velho ? 'Falta atualizar' : 'Instalado'}</span>` : ''}</h2>
-      <div class="sub" style="margin-top:4px">${falta || (velho ? 'Há uma versão nova do programa: o Chrome passa a trocar o certificado em segundos, sem esperar até 17 minutos. Baixe e execute INSTALAR por cima.' : x.programa ? 'O programa já está instalado. Não precisa executar de novo.' : 'O programa ainda não foi instalado aqui.')}</div></div>
+      <div class="sub" style="margin-top:4px">${falta || (velho ? 'Há uma versão nova do programa, com correção na troca do certificado. Baixe e execute INSTALAR por cima.' : x.programa ? 'O programa já está instalado. Não precisa executar de novo.' : 'O programa ainda não foi instalado aqui.')}</div></div>
       <button type="button" class="btn ${x?.programa && !velho ? '' : 'p'}" style="padding:0 22px" id="baixarprog" ${falta ? 'disabled' : ''}>Baixar programa (.zip)</button></section>
     ${x?.programa ? `<section class="card pad" style="display:flex;flex-direction:column;gap:10px"><h2>Certificado do escritório no DF</h2><div class="sub">Usado nas empresas com procuração.</div>
       <label class="f" style="max-width:520px">Certificado<select id="certesc"><option value="">${x.escritorio ? '' : 'Escolha o certificado'}</option>${validos.map(c => `<option value="${h(c.doc)}" ${c.doc === x.escritorio ? 'selected' : ''}>${h(c.nome)} · vence em ${dataCert(c)}</option>`).join('')}</select></label></section>` : ''}

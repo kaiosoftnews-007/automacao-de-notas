@@ -55,7 +55,13 @@ try {
     $p = Start-Process powershell.exe -Verb RunAs -ArgumentList $lista -PassThru -Wait
     if ($p.ExitCode -ne 0) { throw 'A instalação não terminou.' }
     if ($Remover) { Write-Host 'Programa removido. Feche e abra o Chrome.' -ForegroundColor Green }
-    else { Write-Host 'Pronto. Feche todas as janelas do Chrome, abra de novo e volte na página Certificados do painel.' -ForegroundColor Green }
+    else {
+      # Confere como o usuário comum, do mesmo jeito que o Chrome vai usar.
+      & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $pasta 'programa.ps1') -Testar | Write-Host
+      if ($LASTEXITCODE -ne 0) { throw 'O programa foi instalado, mas o teste falhou. Mande um print desta janela.' }
+      Write-Host 'Teste OK.' -ForegroundColor Green
+      Write-Host 'Pronto. Feche todas as janelas do Chrome, abra de novo e volte na página Certificados do painel.' -ForegroundColor Green
+    }
     exit 0
   }
 
@@ -97,7 +103,7 @@ try {
     if (-not (Test-Path $k)) { New-Item -Path $k -Force | Out-Null }
     $acl = Get-Acl $k
     $quem = New-Object Security.Principal.SecurityIdentifier $Usuario
-    $acl.AddAccessRule((New-Object Security.AccessControl.RegistryAccessRule($quem, 'QueryValues,SetValue', 'Allow')))
+    $acl.AddAccessRule((New-Object Security.AccessControl.RegistryAccessRule($quem, 'ReadKey, SetValue', 'Allow')))
     Set-Acl -Path $k -AclObject $acl
   }
 
