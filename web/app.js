@@ -1,7 +1,7 @@
-import { cnpjValido } from './cnpj.js?v=202701020005';
+import { cnpjValido } from './cnpj.js?v=202701020035';
 import { createClient } from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.49.4/+esm';
-import { SUPABASE_URL, SUPABASE_KEY } from './config.js?v=202701020005';
-import { criarTelaNacional } from './nacional.js?v=202701020005';
+import { SUPABASE_URL, SUPABASE_KEY } from './config.js?v=202701020035';
+import { criarTelaNacional } from './nacional.js?v=202701020035';
 
 const sb = createClient(SUPABASE_URL, SUPABASE_KEY);
 // Toda gravação feita pelo painel joga fora os dados guardados (guardado()), para a tela seguinte vir atualizada.
@@ -1123,6 +1123,16 @@ function extDf(acao, cert) {
     window.postMessage({ tipo: 'automacao-notas:df', acao, cert, id }, location.origin);
   });
 }
+async function cancelarProprios(escritorioId) {
+  if (cmpVer(document.documentElement.dataset.automacaoNotas, '3.17.2') < 0) return toast('Para cancelar, atualize antes a extensão deste computador, em Atualizações.');
+  if (!await confirmar('Cancelar a fila do DF?', 'As empresas com certificado próprio que ainda não foram pedidas saem da fila. As que já foram pedidas ao DF continuam. Para começar de novo, clique em Refazer na empresa ou em Baixar todas.', 'Sim, cancelar', 'del', 'Voltar')) return;
+  try {
+    const ids = await extDf('dfCancelar', escritorioId);
+    if (ids.length) await q(sb.from('downloads').update({ status: 'erro', mensagem: 'Parada pelo painel' }).in('id', ids).in('status', ['fila', 'processando']));
+    toast('Fila cancelada.');
+  } catch (e) { return toast(e.message); }
+  limparCache(); atualizarSozinho(true);
+}
 // Quadro com as empresas do DF que esperam alguém entrar com o certificado delas neste computador.
 async function quadroProprios(escritorioId) {
   if (!$('#dfprop') || !temExtensaoAqui()) return;
@@ -1142,7 +1152,8 @@ async function quadroProprios(escritorioId) {
     const agora = lista.find(x => x.aberta), fila = lista.filter(x => x.pedir && !x.aberta).length, mais = fila ? `${fila} ${fila === 1 ? 'empresa' : 'empresas'} na fila` : '';
     el.innerHTML = !agora && !fila ? '' : `<div class="card run"><div class="spin${agora ? '' : ' pausado'}" aria-hidden="true"></div><div style="min-width:0">
       <div class="t">${agora ? `DF em andamento · ${h(agora.nome)}` : 'DF: preparando a próxima empresa'}</div>
-      <div class="d">${agora ? ['Com o certificado da empresa', mais].filter(Boolean).join(' · ') + '. Se aparecer "Confirme que é humano", clique na caixinha.' : `${mais}. A troca de certificado pode levar até 17 minutos.`}</div></div></div>`;
+      <div class="d">${agora ? ['Com o certificado da empresa', mais].filter(Boolean).join(' · ') + '. Se aparecer "Confirme que é humano", clique na caixinha.' : `${mais}. ${(r.programa || 1) < VERSAO_PROGRAMA ? 'A troca de certificado pode levar até 17 minutos. Para ser na hora, <a href="#/certificados">atualize o programa</a>.' : 'Trocando o certificado.'}`}</div></div><button type="button" class="btn s del-o" id="dfcancelar" style="white-space:nowrap">Cancelar</button></div>`;
+    if ($('#dfcancelar')) $('#dfcancelar').onclick = () => cancelarProprios(escritorioId);
     clearTimeout(st.dfProp); st.dfProp = setTimeout(() => { if (el.isConnected) quadroProprios(escritorioId); }, 15000);
     return;
   }
@@ -1644,6 +1655,7 @@ async function telaAlertas(f = { aba: 'abertos', tipo: '', esc: '' }) {
 }
 
 // ---------- programa do certificado (Sefaz DF sem perguntar o certificado) ----------
+const VERSAO_PROGRAMA = 2;
 const ARQ_PROGRAMA = ['INSTALAR.bat', 'DESINSTALAR.bat', 'instalar.ps1', 'programa.ps1', 'programa.bat'];
 async function baixarPrograma(idExtensao) {
   const { default: JSZip } = await import('https://cdn.jsdelivr.net/npm/jszip@3.10.1/+esm');
@@ -1676,15 +1688,16 @@ async function telaCertificados() {
   const x = await certificadosAqui();
   const validos = (x?.certificados || []).filter(c => new Date(c.validade) > new Date()).sort((a, b) => a.nome.localeCompare(b.nome));
   const falta = !temExtensaoAqui() ? 'Abra esta página no computador que roda a extensão, com a extensão instalada.' : !extComCertificado() ? 'Atualize antes a extensão deste computador (3.17.0 ou mais nova), em Atualizações.' : !x ? 'A extensão não respondeu. Aperte F5.' : '';
+  const velho = !!x?.programa && (x.versao || 1) < VERSAO_PROGRAMA;
   await layout(vez, 'certificados', `
     <div class="top"><div><h1>Certificados</h1><div class="sub">Para o Chrome entrar na Sefaz DF sem perguntar o certificado</div></div></div>
-    <section class="card pad" style="display:flex;align-items:center;gap:20px;flex-wrap:wrap"><div style="flex:1;min-width:260px"><h2>Este computador${nome ? ': ' + h(nome) : ''} ${x?.programa ? '<span class="pill ok" style="margin-left:6px">Instalado</span>' : ''}</h2>
-      <div class="sub" style="margin-top:4px">${falta || (x.programa ? 'O programa já está instalado. Não precisa executar de novo.' : 'O programa ainda não foi instalado aqui.')}</div></div>
-      <button type="button" class="btn ${x?.programa ? '' : 'p'}" style="padding:0 22px" id="baixarprog" ${falta ? 'disabled' : ''}>Baixar programa (.zip)</button></section>
+    <section class="card pad" style="display:flex;align-items:center;gap:20px;flex-wrap:wrap"><div style="flex:1;min-width:260px"><h2>Este computador${nome ? ': ' + h(nome) : ''} ${x?.programa ? `<span class="pill ${velho ? 'pe' : 'ok'}" style="margin-left:6px">${velho ? 'Falta atualizar' : 'Instalado'}</span>` : ''}</h2>
+      <div class="sub" style="margin-top:4px">${falta || (velho ? 'Há uma versão nova do programa: o Chrome passa a trocar o certificado em segundos, sem esperar até 17 minutos. Baixe e execute INSTALAR por cima.' : x.programa ? 'O programa já está instalado. Não precisa executar de novo.' : 'O programa ainda não foi instalado aqui.')}</div></div>
+      <button type="button" class="btn ${x?.programa && !velho ? '' : 'p'}" style="padding:0 22px" id="baixarprog" ${falta ? 'disabled' : ''}>Baixar programa (.zip)</button></section>
     ${x?.programa ? `<section class="card pad" style="display:flex;flex-direction:column;gap:10px"><h2>Certificado do escritório no DF</h2><div class="sub">Usado nas empresas com procuração.</div>
       <label class="f" style="max-width:520px">Certificado<select id="certesc"><option value="">${x.escritorio ? '' : 'Escolha o certificado'}</option>${validos.map(c => `<option value="${h(c.doc)}" ${c.doc === x.escritorio ? 'selected' : ''}>${h(c.nome)} · vence em ${dataCert(c)}</option>`).join('')}</select></label></section>` : ''}
     ${x?.programa && !x.anonima ? `<section class="card pad" style="display:flex;flex-direction:column;gap:10px"><h2>Falta um ajuste para as empresas com certificado próprio</h2><div class="sub">Clique no botão e ligue <b>Permitir no modo anônimo</b> na página que abrir. É uma vez só.</div><div><button type="button" class="btn s p" id="certanon">Abrir os detalhes da extensão</button></div></section>` : ''}
-    ${x?.programa ? '' : `<section class="card pad"><h2>Como instalar</h2><ol style="font-size:15px;line-height:2;padding-left:20px;margin:10px 0 0"><li>Clique em <b>Baixar programa</b>.</li><li>Extraia o arquivo e dê dois cliques em <b>INSTALAR</b>.</li><li>Confirme no Windows, feche todas as janelas do Chrome e abra de novo.</li></ol><div class="sub" style="margin-top:10px">É uma vez só por computador.</div></section>`}`);
+    ${x?.programa && !velho ? '' : `<section class="card pad"><h2>Como instalar</h2><ol style="font-size:15px;line-height:2;padding-left:20px;margin:10px 0 0"><li>Clique em <b>Baixar programa</b>.</li><li>Extraia o arquivo e dê dois cliques em <b>INSTALAR</b>.</li><li>Confirme no Windows, feche todas as janelas do Chrome e abra de novo.</li></ol><div class="sub" style="margin-top:10px">É uma vez só por computador.</div></section>`}`);
   $('#baixarprog').onclick = async ev => { const bt = ev.currentTarget; bt.disabled = true; try { await baixarPrograma(x.id); toast('Programa baixado. Extraia e execute INSTALAR.'); } catch (e) { toast(e.message); } bt.disabled = false; };
   if ($('#certanon')) $('#certanon').onclick = () => extDf('dfConfig').catch(e => toast(e.message));
   if ($('#certesc')) $('#certesc').onchange = async ev => { if (!ev.target.value) return; try { await extDf('dfCertEscritorio', ev.target.value); toast('Certificado do escritório salvo.'); } catch (e) { toast(e.message); } telaCertificados(); };

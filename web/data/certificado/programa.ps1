@@ -2,7 +2,7 @@
 #  listar: certificados instalados no Windows deste usuário (só nome, CNPJ/CPF, emissor e validade; nunca a chave).
 #  usar:   grava qual certificado o Chrome usa no site da Sefaz DF. O site é fixo aqui: a extensão não escolhe outro.
 $ErrorActionPreference = 'Stop'
-$versao = 1
+$versao = 2
 $site = 'https://[*.]fazenda.df.gov.br'
 $regChrome = 'HKLM:\SOFTWARE\Policies\Google\Chrome'
 
@@ -29,10 +29,8 @@ function Set-Regra($cert, [string]$vez) {
   Set-ItemProperty -Path $sinal -Name 'vez' -Value $vez -Type String
 }
 function Update-Chrome {
-  # Pede ao Windows para avisar o Chrome agora. Se não avisar, o próprio Chrome relê as regras a cada 15 minutos.
-  foreach ($alvo in 'computer', 'user') {
-    try { Start-Process gpupdate.exe -ArgumentList "/target:$alvo" -WindowStyle Hidden } catch { }
-  }
+  # Pede ao Windows para avisar o Chrome agora (tarefa criada na instalação). Sem isso, o Chrome só relê as regras a cada 15 minutos.
+  try { & schtasks.exe /run /tn 'AutomacaoNotas-Certificado' 2>&1 | Out-Null } catch { }
 }
 function Get-Resposta($m) {
   switch ($m.acao) {

@@ -7,6 +7,44 @@ $pasta = Join-Path $env:ProgramFiles 'AutomacaoNotas\certificado'
 $regHost = "HKLM:\SOFTWARE\Google\Chrome\NativeMessagingHosts\$nome"
 $regChrome = 'HKLM:\SOFTWARE\Policies\Google\Chrome'
 $regCert = "$regChrome\AutoSelectCertificateForUrls"
+$tarefa = 'AutomacaoNotas-Certificado'
+$gp = Join-Path $env:windir 'System32\GroupPolicy'
+
+# O Windows só avisa o Chrome que uma regra mudou se existir pelo menos uma regra local no computador.
+# Aqui entra uma regra nossa, que não muda nada. Se já houver regras locais, não mexe nelas.
+function Get-Marca {
+  $u = [Text.Encoding]::Unicode
+  $b = New-Object Collections.Generic.List[byte]
+  $b.AddRange([byte[]](0x50, 0x52, 0x65, 0x67, 1, 0, 0, 0))   # cabecalho do Registry.pol
+  $b.AddRange($u.GetBytes("[Software\Policies\AutomacaoNotas`0;AvisarChrome`0;"))
+  $b.AddRange([BitConverter]::GetBytes([int]4)); $b.AddRange($u.GetBytes(';'))
+  $b.AddRange([BitConverter]::GetBytes([int]4)); $b.AddRange($u.GetBytes(';'))
+  $b.AddRange([BitConverter]::GetBytes([int]1)); $b.AddRange($u.GetBytes(']'))
+  return , $b.ToArray()
+}
+function Add-Marca([string]$pastaGp) {
+  $pol = Join-Path $pastaGp 'Machine\Registry.pol'; $ini = Join-Path $pastaGp 'gpt.ini'
+  if ((Test-Path $pol) -and (Get-Item $pol -Force).Length -gt 8) { return $false }   # ja existem regras locais
+  $ext = '[{35378EAC-683F-11D2-A89A-00C04FBBCFA2}{D02B1F72-3407-48AE-BA88-E8213C6761F1}]'
+  New-Item -ItemType Directory -Path (Split-Path $pol) -Force | Out-Null
+  $v = 0; $outras = ''; $mais = @()
+  if (Test-Path $ini) {
+    foreach ($l in Get-Content $ini) {
+      if ($l -match '^\s*Version\s*=\s*(\d+)') { $v = [int64]$Matches[1] }
+      elseif ($l -match '^\s*gPCMachineExtensionNames\s*=\s*(.*)$') { $outras = $Matches[1].Trim() }
+      elseif ($l.Trim() -and $l -notmatch '^\s*\[General\]') { $mais += $l }
+    }
+  }
+  if ($outras -notmatch '35378EAC-683F-11D2-A89A-00C04FBBCFA2') { $outras = $ext + $outras }
+  [IO.File]::WriteAllBytes($pol, (Get-Marca))
+  $v = ($v -band 0xFFFF0000) + ((($v -band 0xFFFF) + 1) -band 0xFFFF)   # parte baixa = versao das regras do computador
+  [IO.File]::WriteAllText($ini, ((@('[General]', "gPCMachineExtensionNames=$outras") + $mais + @("Version=$v")) -join "`r`n") + "`r`n", [Text.Encoding]::ASCII)
+  return $true
+}
+function Remove-Marca([string]$pastaGp) {
+  $pol = Join-Path $pastaGp 'Machine\Registry.pol'
+  if ((Test-Path $pol) -and [Convert]::ToBase64String([IO.File]::ReadAllBytes($pol)) -eq [Convert]::ToBase64String((Get-Marca))) { Remove-Item $pol -Force }
+}
 
 try {
   if (-not $Elevado) {
@@ -32,6 +70,8 @@ try {
     }
     if ($id -match '^[a-p]{32}$') { Remove-Item "$regChrome\3rdparty\extensions\$id" -Recurse -ErrorAction SilentlyContinue }
     Remove-Item $regHost -Recurse -ErrorAction SilentlyContinue
+    Remove-Marca $gp
+    Unregister-ScheduledTask -TaskName $tarefa -Confirm:$false -ErrorAction SilentlyContinue
     Remove-Item $pasta -Recurse -Force -ErrorAction SilentlyContinue
     exit 0
   }
@@ -60,6 +100,17 @@ try {
     $acl.AddAccessRule((New-Object Security.AccessControl.RegistryAccessRule($quem, 'QueryValues,SetValue', 'Allow')))
     Set-Acl -Path $k -AclObject $acl
   }
+
+  # Tarefa do Windows que avisa o Chrome na hora. Faz só isso e não recebe nada de fora; o usuário pode mandar rodar.
+  Add-Marca $gp | Out-Null
+  $acao = New-ScheduledTaskAction -Execute 'cmd.exe' -Argument '/c echo n| gpupdate.exe /target:computer /force'
+  $quemRoda = New-ScheduledTaskPrincipal -UserId 'S-1-5-18' -LogonType ServiceAccount -RunLevel Highest
+  $ajustes = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -MultipleInstances Queue -ExecutionTimeLimit (New-TimeSpan -Minutes 5)
+  Register-ScheduledTask -TaskName $tarefa -Action $acao -Principal $quemRoda -Settings $ajustes -Description 'Avisa o Chrome quando o certificado da Sefaz DF muda.' -Force | Out-Null
+  $agenda = New-Object -ComObject Schedule.Service; $agenda.Connect()
+  $t = $agenda.GetFolder('\').GetTask($tarefa)
+  $t.SetSecurityDescriptor($t.GetSecurityDescriptor(7) + "(A;;GRGX;;;$Usuario)", 0)
+  Start-ScheduledTask -TaskName $tarefa
   exit 0
 }
 catch {

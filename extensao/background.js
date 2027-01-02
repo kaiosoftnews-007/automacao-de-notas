@@ -746,7 +746,7 @@ async function propriosDf() {
     x[i.estado === 'solicitado' ? 'esperar' : 'pedir']++;
     if (i.solicitadoEm) x.desde = Math.min(x.desde || Infinity, i.solicitadoEm);
   }
-  return { empresas: Object.values(g), anonima: await chrome.extension.isAllowedIncognitoAccess(), sozinho: !!(await get('certProg')).certProg };
+  return { empresas: Object.values(g), anonima: await chrome.extension.isAllowedIncognitoAccess(), sozinho: !!(await get('certProg')).certProg, programa: (await get('certProg')).certProg || 0 };
 }
 async function entrarProprio(cert) {
   if ((await get('certProg')).certProg) throw new Error('Este computador já entra sozinho com o certificado. A empresa está na fila.');
@@ -825,6 +825,7 @@ async function mensagemDf(m, remetente) {
   const tab = remetente.tab;
   if (m.tipo === 'dfProprios') return propriosDf();
   if (m.tipo === 'dfEntrar') return entrarProprio(m.cert);
+  if (m.tipo === 'dfCancelar') return cancelarProprios(m.cert);
   if (m.tipo === 'dfCertificados') return estadoCertificados();
   if (m.tipo === 'dfCertEscritorio') return escolherCertEscritorio(m.cert);
   if (m.tipo === 'dfConfig') { await chrome.tabs.create({ url: 'chrome://extensions/?id=' + chrome.runtime.id }); return true; }
@@ -1015,6 +1016,20 @@ async function avisarProprio(cert, msg) {
   const dls = await mudarDf(d => d.itens.filter(i => i.cert === cert && PEND_DF.includes(i.estado) && i.msg !== msg).map(i => { i.msg = msg; return i.dl; }));
   for (const dl of new Set(dls)) await linhaDf(dl);
 }
+// Botão Cancelar da faixa: tira da fila as empresas com certificado próprio deste escritório que ainda não foram pedidas ao DF.
+async function cancelarProprios(esc) {
+  const dls = await mudarDf(d => {
+    const fora = new Set(d.itens.filter(i => i.cert && i.esc === esc && i.estado === 'a_solicitar').map(i => i.dl));
+    const certs = new Set(d.itens.filter(i => fora.has(i.dl)).map(i => i.cert));
+    d.itens = d.itens.filter(i => !fora.has(i.dl));
+    return { dls: [...fora], certs: [...certs] };
+  });
+  const { dfVolta = {} } = await get('dfVolta'), p = await abaPriv();
+  for (const c of dls.certs) delete dfVolta[c];   // pode pedir de novo na hora
+  await set({ dfVolta, dfVez: null });
+  if (p && dls.certs.includes(p.cert)) { await set({ dfPriv: null }); marcarVerificacao(false); limparAlerta(); await chrome.windows.remove(p.janela).catch(() => {}); }
+  return dls.dls.filter(x => !String(x).startsWith('x'));
+}
 async function semCertificado(cert) {   // marca o erro e segue para a próxima empresa
   const { pc } = await get('pc'), msg = `O certificado desta empresa não está instalado no computador ${pc?.nome || 'que baixa'}, ou venceu.`;
   const dls = await mudarDf(d => d.itens.filter(i => i.cert === cert && PEND_DF.includes(i.estado)).map(i => { Object.assign(i, { estado: 'erro', rev: 3, msg }); return i.dl; }));
@@ -1023,7 +1038,7 @@ async function semCertificado(cert) {   // marca o erro e segue para a próxima 
 async function estadoCertificados() {
   const base = { id: chrome.runtime.id, anonima: await chrome.extension.isAllowedIncognitoAccess() };
   let lista; try { lista = await certificados(); } catch (e) { return { ...base, programa: false, motivo: e.message }; }
-  return { ...base, programa: true, certificados: lista.map(({ doc, nome, validade }) => ({ doc, nome, validade })), escritorio: (await certDoEscritorio(lista))?.doc || null };
+  return { ...base, programa: true, versao: (await get('certProg')).certProg, certificados: lista.map(({ doc, nome, validade }) => ({ doc, nome, validade })), escritorio: (await certDoEscritorio(lista))?.doc || null };
 }
 async function escolherCertEscritorio(doc) {
   const c = acharCert(await certificados(), doc); if (!c) throw new Error('Este certificado não está instalado neste computador, ou venceu.');
