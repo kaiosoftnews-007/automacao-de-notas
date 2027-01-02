@@ -47,7 +47,6 @@ async function api({ metodo = 'GET', caminho, corpo, prefer }) {
 }
 
 chrome.runtime.onMessage.addListener((m, remetente, responder) => {
-  if (m.tipo === 'offBlob') return;   // é para o offscreen.js
   (async () => {
     await fixoPronto;
     if (m.tipo === 'atualizarAgora') return abrirAtualizar();
@@ -402,15 +401,26 @@ async function enviarParada() {
   } catch (e) { console.warn('parada:', e.message); }
   return true;
 }
-// Importação sem nenhum avanço há 20 min (internet caiu, página travada): para e avisa. Esperando a verificação humana, não conta.
+// Importação sem nenhum avanço há 20 min (página travada): marca o erro, pula e reabre a Sefaz (3.15.1). Se travar de novo sem nada ter andado, para e avisa. Esperando a verificação humana, não conta.
 async function vigiar() {
   const { pedido, exec, verifEm, reabriuEm } = await get(['pedido', 'exec', 'verifEm', 'reabriuEm']);
   if (!exec?.rodando || exec.verif || verifEm || pedido) return;
   if (Date.now() - Math.max(exec.atualizado || 0, reabriuEm || 0) < 20 * 60e3) return;
   const item = exec.fila.find(i => ['consultando', 'pedindo', 'pedido'].includes(i.etapa)) || exec.fila.find(i => i.etapa === 'pendente');
   if (!item) return;
+  const motivo = 'Ficou 20 minutos sem resposta (Sefaz fora do ar ou login).';
+  const prontos = exec.fila.filter(i => ['baixado', 'sem_notas'].includes(i.etapa)).length;
+  if (exec.travou !== prontos) {
+    for (const i of exec.fila.filter(i => i === item || i.etapa === 'pedido')) {
+      Object.assign(i, { etapa: 'erro', msg: motivo });
+      if (i.dl) await api({ metodo: 'PATCH', caminho: `downloads?id=eq.${i.dl}`, corpo: { status: 'erro', mensagem: motivo, atualizado_em: new Date().toISOString() } });
+    }
+    await set({ exec: { ...exec, travou: prontos, fase: 'consultas', tentHist: 0, voltas: 0, histAberto: false, atualizado: Date.now() }, reabriuEm: Date.now(), login: {}, idas: {} });
+    const [aba] = await chrome.tabs.query({ url: ABAS_GO });
+    if (aba) await chrome.tabs.update(aba.id, { url: SEFAZ_INICIO }); else await chrome.tabs.create({ url: SEFAZ_INICIO, active: false });
+    return;
+  }
   if (item.etapa === 'consultando') Object.assign(item, { etapa: 'pendente', clicou: false });
-  const motivo = 'Ficou 20 minutos sem resposta (internet, Sefaz fora do ar ou login).';
   await set({ exec: { ...exec, rodando: false, msg: `Parou em ${item.nome} · ${item.tipo}. ${motivo}` } });
   await registrarParada({ execucao_id: exec.execucao_id || null, empresa: item.nome, lado: item.tipo, motivo, dls: exec.fila.filter(i => i.dl && (i === item || i.etapa === 'pedido')).map(i => i.dl) });
 }
@@ -448,7 +458,7 @@ async function sinal() {
 }
 
 chrome.alarms.create('sinal', { periodInMinutes: 1 });
-chrome.alarms.onAlarm.addListener(a => { if (a.name === 'sinal') { sinal(); conferirZips(); } });
+chrome.alarms.onAlarm.addListener(a => { if (a.name === 'sinal') { sinal(); conferirZips(); cuidarProprios().catch(e => console.warn('proprios:', e.message)); } });
 chrome.runtime.onStartup.addListener(() => { sinal(); ligarRemocao(); });
 fixoPronto.then(ligarRemocao);
 sinal();
@@ -517,7 +527,7 @@ chrome.storage.local.remove('atu'); chrome.alarms.clear('atualizacao');
 // O pedido do painel separa as empresas por UF. As do DF (pelo CNPJ) viram 4 pedidos cada
 // (NF-e/NFC-e × Emitente/Destinatário, conforme o cadastro) na fila do DEC. O DF demora (até 2 dias)
 // para liberar: a cada 5 min a extensão abre o Agênci@Net em segundo plano, baixa o que ficou pronto
-// e salva com as mesmas regras de pasta de Goiás (EMPRESA\NOTAS\MMAAAA).
+// e manda para o site, com as mesmas regras de Goiás (3.16.0).
 const DF_BASE = 'https://www2.agencianet.fazenda.df.gov.br';
 const DF_DEC = DF_BASE + '/DEC/#/';
 const soDig = t => String(t || '').replace(/\D/g, '');
@@ -559,12 +569,23 @@ async function solicitarDf(m, emps, soDf) {
   // 3.14.0: empresa com certificado próprio fica com i.cert = CNPJ dela e espera alguém entrar com o certificado.
   const certDe = e => e.acesso_df === 'proprio' ? soDig(e.cnpj) : null;
   const { pc } = await get('pc');
-  const falta = `Falta entrar com o certificado da empresa: abra o painel no computador ${pc?.nome || 'que baixa'}, em Importação, Sefaz.`;
+  const sozinho = (await get('certProg')).certProg && await chrome.extension.isAllowedIncognitoAccess();
+  const falta = sozinho ? 'Na fila: entra com o certificado da empresa depois das que têm procuração.' : `Falta entrar com o certificado da empresa: abra o painel no computador ${pc?.nome || 'que baixa'}, em Importação, Sefaz.`;
   await mudarDf(d => { for (const e of emps) for (const i of d.itens) if (i.empresa_id === e.id && i.estado === 'a_solicitar' && (i.cert || null) !== certDe(e)) Object.assign(i, { cert: certDe(e), tent: 0, msg: certDe(e) ? falta : null }); });
+  // 3.17.5: pedido de uma empresa só, que já está esperando o DF = recomeçar. Pede de novo e confere se o DF já liberou.
+  // (O DF não duplica: responde "já existe pedido anterior".)
+  if (emps.length === 1 && soDf && String(m.ie || '').split(/[,;\s]+/).filter(Boolean).length === 1) {
+    const aberta = await abaPriv(), dls = aberta?.cert === certDe(emps[0]) && aberta ? [] : await mudarDf(d => {
+      const pend = new Set(d.itens.filter(i => i.empresa_id === emps[0].id && i.comp === comp && PEND_DF.includes(i.estado)).map(i => i.dl));
+      for (const i of d.itens) if (pend.has(i.dl) && i.estado !== 'baixado') Object.assign(i, { estado: 'a_solicitar', tent: 0, rev: 0, falhas: 0, em: Date.now(), msg: certDe(emps[0]) ? falta : null });
+      return [...pend];
+    });
+    for (const dl of dls) await linhaDf(dl);
+  }
   for (const e of emps) for (const tipo of ['saida', 'entrada']) {   // DF: Emitente primeiro, depois Destinatário
     if (!e[`baixar_${tipo}`]) continue;
     const mods = { 55: ['NFE'], 65: ['NFCE'] }[e.modelo] || ['NFE', 'NFCE'];
-    const faltam = mods.filter(mod => !ja.some(i => i.empresa_id === e.id && i.tipo === tipo && i.mod === mod && i.comp === comp && !['erro'].includes(i.estado)));
+    const faltam = mods.filter(mod => !ja.some(i => i.empresa_id === e.id && i.tipo === tipo && i.mod === mod && i.comp === comp && i.estado !== 'erro' && !(i.estado === 'baixado' && !i.site)));   // baixado no formato antigo (pasta) pode ser pedido de novo
     if (!faltam.length) continue;
     let dl = null;
     try {
@@ -580,13 +601,18 @@ async function solicitarDf(m, emps, soDf) {
   await mudarDf(d => { d.itens = d.itens.filter(i => Date.now() - (i.em || 0) < 45 * 24 * 3600e3 || PEND_DF.includes(i.estado)); d.itens.push(...novos); });
   for (const dl of new Set(novos.filter(i => i.cert).map(i => i.dl))) await linhaDf(dl);
   if (soDf && m.execucao_id) api({ metodo: 'PATCH', caminho: `execucoes?id=eq.${m.execucao_id}`, corpo: { status: 'concluida', iniciada_em: new Date().toISOString(), finalizada_em: new Date().toISOString() } }).catch(() => {});
-  if (emps.some(e => !certDe(e))) await abrirDf(true);
+  if (emps.some(e => !certDe(e))) await abrirDf(true); else cuidarProprios().catch(e => console.warn('proprios:', e.message));
 }
 
 async function abrirDf(forcar) {
   // 3.13.7: se a aba do DF está no meio de uma volta, não recarrega (ela mesma pega as empresas novas da fila).
   const { dfRodando } = await get('dfRodando');
   if (dfRodando && Date.now() - dfRodando < 12 * 60e3) return;
+  // 3.17.0: com o programa do certificado, só abre quando o Chrome já está com o certificado do escritório.
+  if (await vezDeProprio()) return set({ dfAbrir: true });
+  const doEsc = await certDoEscritorio().catch(() => null);
+  if (doEsc && !await regraPronta(doEsc)) return set({ dfAbrir: true });
+  await set({ dfAbrir: false, dfAbriuEm: Date.now() });
   // 3.13.1: abrir aba nova perde o login do certificado; reaproveita a aba do Agênci@Net que já está logada.
   const logada = (await chrome.tabs.query({ url: DF_BASE + '/*' })).find(t => !t.incognito && !/CertificadoDigital/i.test(t.url || ''));
   // 3.13.6: se a aba já está no DEC, ir para o mesmo endereço não recarrega a página (só muda o #) e o robô não liga; recarrega.
@@ -599,8 +625,8 @@ async function abrirDf(forcar) {
   const { dfAba } = await get('dfAba');
   if (dfAba) {
     const t = await chrome.tabs.get(dfAba).catch(() => null);
-    if (t && /agencianet\.fazenda\.df\.gov\.br/.test(t.url || t.pendingUrl || '')) {
-      if (forcar) { if (/\/DEC\//i.test(t.url || '')) await chrome.tabs.reload(dfAba); else await chrome.tabs.update(dfAba, { url: DF_DEC }); }
+    if (t && /(agencianet|agnet)\.fazenda\.df\.gov\.br/.test(t.url || t.pendingUrl || '')) {
+      if (forcar || /\/\/agnet\./.test(t.url || '')) { if (/\/DEC\//i.test(t.url || '')) await chrome.tabs.reload(dfAba); else await chrome.tabs.update(dfAba, { url: DF_DEC }); }
       return;
     }
   }
@@ -615,6 +641,7 @@ async function linhaDf(dl) {
   const { df } = await get('df');
   const its = (df?.itens || []).filter(i => i.dl === dl);
   if (!its.length) return;
+  if (its.every(i => i.fechado)) return;   // já está no painel: não grava de novo a cada volta
   const erro = its.find(i => i.estado === 'erro');
   if (erro) return marcarDl(dl, { status: 'erro', mensagem: erro.msg?.slice(0, 400) || 'Erro no DF' }).catch(() => {});
   // 3.13.14: mostra o que aconteceu com cada modelo (ex.: "NF-e: pedido, aguardando o DF · NFC-e: DF sem notas no período").
@@ -625,36 +652,79 @@ async function linhaDf(dl) {
     const aviso = pend.find(i => i.msg)?.msg;
     return marcarDl(dl, { status: 'fila', mensagem: `${resumo}.${aviso ? ' ' + aviso : ''}` }).catch(() => {});
   }
+  // Tudo terminou: avisa o site (com Drive ligado, ele salva na pasta da empresa).
+  const todos = df.itens.filter(i => i.empresa_id === its[0].empresa_id && i.tipo === its[0].tipo && i.comp === its[0].comp && i.estado === 'baixado' && i.site);
+  if (todos.length) {
+    await marcarDl(dl, { status: 'concluido', qtd_notas: todos.reduce((t, i) => t + (i.n || 0), 0), arquivo: null, mensagem: its.some(i => i.estado === 'sem_notas') ? resumo : null,
+      partes: [...new Set(todos.map(parteDf))], guardado_em: new Date().toISOString() });
+    return mudarDf(d => { for (const i of d.itens) if (i.dl === dl) i.fechado = true; });
+  }
   if (its.every(i => i.estado === 'sem_notas')) return marcarDl(dl, { status: 'sem_notas', qtd_notas: 0, mensagem: resumo }).catch(() => {});
   const { zips } = await get('zips');
   if (!Object.keys(zips || {}).some(k => k.startsWith(dl + ':'))) marcarDl(dl, { status: 'concluido', mensagem: its.some(i => i.estado === 'sem_notas') ? resumo : null }).catch(() => {});
 }
 
+// 3.16.0: o ZIP do DF vai direto para o site, como em Goiás (não passa mais por Downloads nem pelo organizador).
+// Saída: um arquivo por modelo (saida_nfe e saida_nfce). Entrada: um só, juntando NF-e e NFC-e.
 async function baixarDf(id, hash, tab) {
-  const it = await mudarDf(d => d.itens.find(i => i.id === id));
+  const { df } = await get('df'), it = df?.itens?.find(i => i.id === id);
   if (!it) return false;
-  // 3.13.4: no DF o download sai horas depois do pedido; pega a pasta/código/nome atuais do cadastro.
-  try {
-    const [e] = await api({ caminho: `empresas?select=pasta,codigo,razao_social,escritorio_id&id=eq.${it.empresa_id}` });
-    const r = e && (await api({ caminho: `rotinas?select=pasta_destino&escritorio_id=eq.${e.escritorio_id}` }).catch(() => []))?.[0];
-    if (e) Object.assign(it, { mae: (e.pasta || r?.pasta_destino || it.mae).replace(/[\\/]+$/, ''), codigo: e.codigo || '', nome: e.razao_social || it.nome });
-  } catch (_) {}
-  const mmaaaa = it.comp.slice(5, 7) + it.comp.slice(0, 4);
-  const tipoNome = it.tipo === 'entrada' ? 'Entrada' : 'Saida';
-  const nomeArq = `NOTAS\\${mmaaaa}\\${tipoNome}_${it.mod}_${mmaaaa}.zip`;
-  const filename = `Notas Sefaz/_organizar/${it.cnpj}_${it.tipo}${it.mod}_${mmaaaa}_${crypto.randomUUID()}.zip`;
-  const guia = [`mae=${it.mae}`, `codigo=${it.codigo || ''}`, `nome=${it.nome}`, `arquivo=${nomeArq}`].join('\r\n');
-  await gravarDestino(filename + '.destino.txt', guia);
-  const limpoN = t => String(t).replace(/[\\/:*?"<>|]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 80);
-  await mudarZips(z => { z[id] = { em: Date.now() }; });
-  await marcarDl(id, { status: 'processando', arquivo: `${it.mae}\\${limpoN(it.codigo ? `${it.codigo} - ${it.nome}` : it.nome)}\\${nomeArq}`, mensagem: 'Baixando o ZIP do DF...' }).catch(() => {});
-  let url = `${DF_BASE}/DEC/BaixaPacoteConcluidoDEC?HashId=${encodeURIComponent(hash)}`;
-  if (tab?.incognito) url = await zipDaJanela(tab, hash);   // o download comum usaria o login do escritório
-  nomesDf.set(url, filename); setTimeout(() => nomesDf.delete(url), 10 * 60e3);
-  const dId = await chrome.downloads.download({ url, filename, conflictAction: 'uniquify', saveAs: false });
-  await mudarZips(z => { if (z[id]) z[id].id = dId; });
-  await mudarDf(d => { const i = d.itens.find(x => x.id === id); if (i) Object.assign(i, { estado: 'baixado', hash, baixadoEm: Date.now(), msg: null }); });
+  await marcarDl(id, { status: 'processando', mensagem: 'DF: enviando o ZIP para o site...' }).catch(() => {});
+  let zip = await zipDaJanela(tab, hash);
+  const n = lerEntradas(zip).filter(e => /\.xml$/i.test(e.nome)).length;
+  const caminho = `${it.esc || (await api({ caminho: `empresas?select=escritorio_id&id=eq.${it.empresa_id}` }))[0].escritorio_id}/${it.comp.slice(0, 7)}/${it.empresa_id}/${parteDf(it)}.zip`;
+  const par = it.tipo === 'entrada' && df.itens.find(i => i.id !== id && i.empresa_id === it.empresa_id && i.tipo === 'entrada' && i.comp === it.comp && i.mod !== it.mod && i.estado === 'baixado' && i.site);
+  if (par) {
+    const outro = await lerGuardado(caminho);
+    if (outro) zip = juntarZips(outro, zip);
+    else await mudarDf(d => { const i = d.itens.find(x => x.id === par.id); if (i) Object.assign(i, { dl: it.dl, estado: 'a_solicitar', site: false, tent: 0, msg: 'O ZIP anterior não está mais no site; pedindo de novo.' }); });
+  }
+  if (zip.length > 45e6) throw new Error('O ZIP desta empresa passa de 45 MB. Baixe este direto no site do DF.');
+  await guardarZip(caminho, emB64(zip));
+  await mudarDf(d => { const i = d.itens.find(x => x.id === id); if (i) Object.assign(i, { estado: 'baixado', site: true, fechado: false, n, hash, baixadoEm: Date.now(), msg: null }); });
+  await linhaDf(it.dl).catch(e => console.warn('linhaDf:', e.message));   // se falhar, a volta seguinte grava
   return true;
+}
+const parteDf = i => i.tipo === 'entrada' ? 'entrada' : `saida_${i.mod.toLowerCase()}`;
+function emB64(b) { let t = ''; for (let i = 0; i < b.length; i += 32768) t += String.fromCharCode.apply(null, b.subarray(i, i + 32768)); return btoa(t); }
+async function lerGuardado(caminho) {
+  const r = await fetch(`${URL_SB}/storage/v1/object/authenticated/notas-sefaz/${caminho}`, { headers: { apikey: CHAVE, Authorization: `Bearer ${await token()}` }, cache: 'no-store', signal: AbortSignal.timeout(180_000) })
+    .catch(() => { throw new Error('sem internet para ler o arquivo do site'); });
+  if (r.ok) return new Uint8Array(await r.arrayBuffer());
+  const t = await r.text();
+  if (/not.?found/i.test(t)) return null;
+  throw new Error(`o site não devolveu o arquivo (${r.status})`);
+}
+/** Arquivos de um ZIP: nome, bytes do índice e onde começa cada um. */
+function lerEntradas(b) {
+  const v = new DataView(b.buffer, b.byteOffset, b.byteLength);
+  let f = b.length - 22; while (f >= 0 && v.getUint32(f, true) !== 0x06054b50) f--;
+  if (f < 0) throw new Error('o ZIP do DF veio incompleto');
+  const n = v.getUint16(f + 10, true), fim = v.getUint32(f + 16, true), l = [];
+  if (n === 0xffff || fim === 0xffffffff) throw new Error('o ZIP do DF é grande demais para juntar');
+  for (let i = 0, o = fim; i < n; i++) {
+    if (v.getUint32(o, true) !== 0x02014b50) throw new Error('o ZIP do DF veio incompleto');
+    const tam = 46 + v.getUint16(o + 28, true) + v.getUint16(o + 30, true) + v.getUint16(o + 32, true);
+    l.push({ nome: new TextDecoder().decode(b.subarray(o + 46, o + 46 + v.getUint16(o + 28, true))), indice: b.slice(o, o + tam), de: v.getUint32(o + 42, true) });
+    o += tam;
+  }
+  const ordem = [...l].sort((a, c) => a.de - c.de);
+  ordem.forEach((e, i) => { e.ate = ordem[i + 1]?.de ?? fim; });
+  return l;
+}
+/** Junta dois ZIPs sem descompactar. Arquivo com o mesmo nome entra uma vez só. */
+function juntarZips(a, b) {
+  const nomes = new Set(), corpo = [], indice = []; let pos = 0, tam = 0;
+  for (const z of [b, a]) for (const e of lerEntradas(z)) {
+    if (nomes.has(e.nome)) continue; nomes.add(e.nome);
+    new DataView(e.indice.buffer).setUint32(42, pos, true);
+    corpo.push(z.subarray(e.de, e.ate)); indice.push(e.indice); pos += e.ate - e.de; tam += e.indice.length;
+  }
+  const fim = new Uint8Array(22), v = new DataView(fim.buffer);
+  v.setUint32(0, 0x06054b50, true); v.setUint16(8, nomes.size, true); v.setUint16(10, nomes.size, true); v.setUint32(12, tam, true); v.setUint32(16, pos, true);
+  const r = new Uint8Array(pos + tam + 22); let o = 0;
+  for (const p of [...corpo, ...indice, fim]) { r.set(p, o); o += p.length; }
+  return r;
 }
 
 // ================= 3.14.0: DF com o certificado da própria empresa =================
@@ -672,9 +742,8 @@ async function zipDaJanela(tab, hash) {
     return { b64: btoa(t) };
   } });
   if (!r?.result?.b64) throw new Error('Não consegui ler o ZIP: ' + (r?.result?.erro || 'sem resposta') + '.');
-  if (!await chrome.offscreen.hasDocument()) await chrome.offscreen.createDocument({ url: 'offscreen.html', reasons: ['BLOBS'], justification: 'Salvar o ZIP de notas baixado na janela anônima.' });
-  const { url } = await chrome.runtime.sendMessage({ tipo: 'offBlob', b64: r.result.b64 });
-  return url;
+  const t = atob(r.result.b64), b = new Uint8Array(t.length); for (let i = 0; i < t.length; i++) b[i] = t.charCodeAt(i);
+  return b;
 }
 const abaPriv = async () => { const { dfPriv } = await get('dfPriv'); return dfPriv && await chrome.tabs.get(dfPriv.aba).then(() => dfPriv, () => null); };
 const mudarPriv = async patch => { const { dfPriv } = await get('dfPriv'); if (dfPriv) await set({ dfPriv: { ...dfPriv, ...patch } }); };
@@ -687,9 +756,10 @@ async function propriosDf() {
     x[i.estado === 'solicitado' ? 'esperar' : 'pedir']++;
     if (i.solicitadoEm) x.desde = Math.min(x.desde || Infinity, i.solicitadoEm);
   }
-  return { empresas: Object.values(g), anonima: await chrome.extension.isAllowedIncognitoAccess() };
+  return { empresas: Object.values(g), anonima: await chrome.extension.isAllowedIncognitoAccess(), sozinho: !!(await get('certProg')).certProg, programa: (await get('certProg')).certProg || 0 };
 }
 async function entrarProprio(cert) {
+  if ((await get('certProg')).certProg) throw new Error('Este computador já entra sozinho com o certificado. A empresa está na fila.');
   if (!await chrome.extension.isAllowedIncognitoAccess()) throw new Error('Ligue antes "Permitir no modo anônimo" nos detalhes da extensão.');
   const { df } = await get('df'), it = df?.itens?.find(i => i.cert === cert && PEND_DF.includes(i.estado));
   if (!it) throw new Error('Esta empresa não tem nada pendente no DF.');
@@ -754,21 +824,6 @@ const DF_PAGINA = {
     let p; inj.get('$rootScope').$apply(() => { p = inj.get('PacotesAgendadosSrv').verificarArquivoDownload({ HashId: hash }); });
     const r = await p; return { ok: r.data == -1, status: r.data };
   },
-  contar: async (hash) => {
-    const r = await fetch('/DEC/BaixaPacoteConcluidoDEC?HashId=' + encodeURIComponent(hash), { credentials: 'include' });
-    if (!r.ok) return { ok: false };
-    const b = new Uint8Array(await r.arrayBuffer()), v = new DataView(b.buffer);
-    let i = b.length - 22; while (i >= 0 && v.getUint32(i, true) !== 0x06054b50) i--;
-    if (i < 0) return { ok: false };
-    let o = v.getUint32(i + 16, true), n = 0;
-    const tot = v.getUint16(i + 10, true);
-    for (let k = 0; k < tot && v.getUint32(o, true) === 0x02014b50; k++) {
-      const ln = v.getUint16(o + 28, true), le = v.getUint16(o + 30, true), lc = v.getUint16(o + 32, true);
-      if (/\.xml$/i.test(new TextDecoder().decode(b.subarray(o + 46, o + 46 + ln)))) n++;
-      o += 46 + ln + le + lc;
-    }
-    return { ok: true, n };
-  },
   cancelar: async (hash) => {
     const inj = window.angular.element(document.querySelector('[ng-app]') || document.body).injector();
     let p; inj.get('$rootScope').$apply(() => { p = inj.get('PacotesAgendadosSrv').cancelarSolicitacaoPacote({ HashId: hash }); });
@@ -780,9 +835,13 @@ async function mensagemDf(m, remetente) {
   const tab = remetente.tab;
   if (m.tipo === 'dfProprios') return propriosDf();
   if (m.tipo === 'dfEntrar') return entrarProprio(m.cert);
+  if (m.tipo === 'dfCancelar') return cancelarProprios(m.cert);
+  if (m.tipo === 'dfCertificados') return estadoCertificados();
+  if (m.tipo === 'dfCertEscritorio') return escolherCertEscritorio(m.cert);
   if (m.tipo === 'dfConfig') { await chrome.tabs.create({ url: 'chrome://extensions/?id=' + chrome.runtime.id }); return true; }
   const priv = tab?.incognito ? (await get('dfPriv')).dfPriv : null;   // janela do certificado próprio
   if (tab?.incognito && priv?.aba !== tab.id) return m.tipo === 'dfItens' ? [] : false;
+  if (m.tipo === 'dfEntraSozinho') return priv ? !!priv.auto : !!await certDoEscritorio().catch(() => null);
   if (m.tipo === 'dfMinhaAba') { if (priv) return true; const { dfAba } = await get('dfAba'); return !!tab && tab.id === dfAba; }
   if (m.tipo === 'dfItens') { await descartarParadasDf().catch(() => {}); const { df } = await get('df'); return (df?.itens || []).filter(i => priv ? i.cert === priv.cert : !i.cert); }
   if (m.tipo === 'dfMarcar') {
@@ -790,16 +849,6 @@ async function mensagemDf(m, remetente) {
     await linhaDf(dl); return true;
   }
   if (m.tipo === 'dfBaixar') return baixarDf(m.id, m.hash, tab);
-  if (m.tipo === 'dfQtd') {
-    // Soma NF-e + NFC-e da mesma empresa/tipo e grava no download do painel.
-    const soma = await mudarDf(d => {
-      const i = d.itens.find(x => x.id === m.id); if (!i) return null;
-      i.n = m.n;
-      return { dl: i.dl, n: d.itens.filter(x => x.dl === i.dl).reduce((t, x) => t + (x.n || 0), 0) };
-    });
-    if (soma && !String(soma.dl).startsWith('x')) await marcarDl(soma.dl, { qtd_notas: soma.n }).catch(() => {});
-    return true;
-  }
   if (m.tipo === 'dfDiag') return set({ dfDiag: { em: Date.now(), amostra: m.amostra } });
   if (m.tipo === 'dfPagina') {
     const f = DF_PAGINA[m.acao]; if (!f) throw new Error('ação desconhecida');
@@ -808,7 +857,7 @@ async function mensagemDf(m, remetente) {
   }
   if (m.tipo === 'dfLogin') {
     marcarVerificacao(true);
-    await alertar(tab, 'Sefaz DF: entre com o certificado', priv ? `Na janela anônima, escolha o certificado de ${priv.nome}. Depois eu continuo sozinho.` : 'Na aba do Agênci@Net, entre com o certificado digital do escritório. Depois eu continuo sozinho.');
+    await alertar(tab, 'Sefaz DF: entre com o certificado', priv ? `Na janela anônima, entre com o certificado de ${priv.nome}. Depois eu continuo sozinho.` : 'Na aba do Agênci@Net, entre com o certificado digital do escritório. Depois eu continuo sozinho.');
     return true;
   }
   if (m.tipo === 'dfVerificacao') {
@@ -824,9 +873,11 @@ async function mensagemDf(m, remetente) {
   if (m.tipo === 'dfRodando') { if (priv) await mudarPriv({ rodando: Date.now() }); else await set({ dfRodando: Date.now() }); return true; }
   if (m.tipo === 'dfOk') { marcarVerificacao(false); await limparAlerta(); return true; }
   if (m.tipo === 'dfFim') {
-    if (priv) await mudarPriv({ rodando: 0 }); else await set({ dfRodando: 0 });
+    if (priv) await mudarPriv({ rodando: 0 }); else await set({ dfRodando: 0, dfFimEm: Date.now() });
     const { df } = await get('df');
     for (const dl of new Set((df?.itens || []).map(i => i.dl))) await linhaDf(dl);
+    if (priv?.auto) { setTimeout(() => terminarProprio(priv), 5000); return true; }
+    if (!priv) setTimeout(() => cuidarProprios().catch(e => console.warn('proprios:', e.message)), 3000);
     // Certificado próprio: sem nada pendente, fecha a janela (o Chrome esquece o certificado). Com pedido esperando o DF, deixa aberta.
     if (priv && !(df?.itens || []).some(i => i.cert === priv.cert && PEND_DF.includes(i.estado))) {
       setTimeout(async () => { await set({ dfPriv: null }); chrome.windows.remove(priv.janela).catch(() => {}); }, 5000);
@@ -852,7 +903,7 @@ async function descartarParadasDf() {
   if (!dls.length) return;
   const r = await api({ caminho: `downloads?select=id,status,mensagem&id=in.(${dls.join(',')})` }) || [];
   const parados = new Set(r.filter(x => x.status === 'erro' && /Parada pelo painel/.test(x.mensagem || '')).map(x => x.id));
-  if (parados.size) await mudarDf(d => { d.itens = d.itens.filter(i => !(parados.has(i.dl) && PEND_DF.includes(i.estado))); });
+  if (parados.size) await mudarDf(d => { d.itens = d.itens.filter(i => !parados.has(i.dl)); });
 }
 
 chrome.alarms.onAlarm.addListener(async a => {
@@ -861,7 +912,147 @@ chrome.alarms.onAlarm.addListener(async a => {
   const { df } = await get('df');
   if ((df?.itens || []).some(i => !i.cert && (PEND_DF.includes(i.estado) || (i.estado === 'baixado' && !i.limpo)))) abrirDf(false).catch(() => {});
   const p = await abaPriv();   // janela do certificado próprio ainda aberta: confere se o DF liberou
-  if (p && !(Date.now() - (p.rodando || 0) < 12 * 60e3) && df?.itens?.some(i => i.cert === p.cert && i.estado === 'solicitado')) chrome.tabs.reload(p.aba).catch(() => {});
+  if (p && !p.auto && !(Date.now() - (p.rodando || 0) < 12 * 60e3) && df?.itens?.some(i => i.cert === p.cert && i.estado === 'solicitado')) chrome.tabs.reload(p.aba).catch(() => {});
 });
 chrome.tabs.onRemoved.addListener(async id => { const { dfAba } = await get('dfAba'); if (dfAba === id) set({ dfAba: null, dfRodando: 0 });
-  const { dfPriv } = await get('dfPriv'); if (dfPriv?.aba === id) { await set({ dfPriv: null }); marcarVerificacao(false); limparAlerta(); } });
+  const { dfPriv } = await get('dfPriv'); if (dfPriv?.aba === id) { if (dfPriv.auto) await adiarProprio(dfPriv.cert); await set({ dfPriv: null }); marcarVerificacao(false); limparAlerta(); } });
+
+// ================= 3.17.0: certificado automático no DF =================
+// O programa instalado no Windows (página Certificados do painel) grava qual certificado o Chrome usa no site do DF.
+// Ordem: primeiro todas as de procuração (janela normal, certificado do escritório); depois as de certificado próprio,
+// uma por vez, em janela anônima. O Chrome avisa que leu a regra nova por chrome.storage.managed; se o Windows não
+// avisar na hora, ele relê sozinho a cada 15 min, por isso a espera de até 17 min.
+const PROGRAMA = 'br.com.automacaonotas.certificado';
+const programa = m => new Promise((ok, erro) => chrome.runtime.sendNativeMessage(PROGRAMA, m, r => {
+  const e = chrome.runtime.lastError?.message;
+  if (e) erro(Object.assign(new Error('o programa do certificado não respondeu (' + e + ')'), { semPrograma: true }));
+  else if (r?.erro) erro(new Error(r.erro)); else ok(r);
+}));
+async function certificados() {
+  try { const r = await programa({ acao: 'listar' }); await set({ certProg: r.versao || 1 }); return r.certificados || []; }
+  catch (e) { if (e.semPrograma) await set({ certProg: 0 }); throw e; }
+}
+/** Certificado válido deste CNPJ (ou da mesma raiz: matriz e filiais). Com mais de um, o que vence por último. */
+function acharCert(lista, doc) {
+  const d = String(doc || '').toUpperCase().replace(/[^0-9A-Z]/g, ''); if (!d) return null;
+  const bons = lista.filter(c => new Date(c.validade) > new Date()).sort((a, b) => b.validade.localeCompare(a.validade));
+  return bons.find(c => c.doc === d) || (d.length === 14 && bons.find(c => c.doc.length === 14 && c.doc.slice(0, 8) === d.slice(0, 8))) || null;
+}
+// Certificado do escritório: o escolhido na página Certificados; sem escolha, o do CNPJ do escritório, se só houver um.
+async function certDoEscritorio(lista) {
+  const { certProg, certEsc } = await get(['certProg', 'certEsc']);
+  if (!lista && !certProg) return null;
+  lista ||= await certificados();
+  if (certEsc) return acharCert(lista, certEsc);
+  const escs = await api({ caminho: 'empresas?select=escritorios(cnpj)&uf=eq.DF&ativa=eq.true' }).catch(() => []) || [];
+  const achados = new Map(escs.map(e => acharCert(lista, e.escritorios?.cnpj)).filter(Boolean).map(c => [c.id, c]));
+  if (achados.size !== 1) return null;
+  const [c] = achados.values(); await set({ certEsc: c.doc }); return c;
+}
+/** true quando o Chrome já usa este certificado no DF. Se não, pede a troca e devolve false (o aviso chega em managed). */
+async function regraPronta(c) {
+  const r = await chrome.storage.managed.get(['id', 'vez']).catch(() => ({})), { certTroca: t } = await get('certTroca');
+  if (r.id === c.id && (!t || r.vez === t.vez)) return true;
+  if (t?.id === c.id) return Date.now() - t.em > 17 * 60e3;
+  const vez = String(Date.now());
+  await programa({ acao: 'usar', id: c.id, vez });
+  await set({ certTroca: { id: c.id, vez, em: Date.now() } });
+  return false;
+}
+chrome.storage.onChanged.addListener((_, area) => { if (area === 'managed') setTimeout(() => cuidarProprios().catch(e => console.warn('proprios:', e.message)), 1500); });
+
+const vezDeProprio = async () => { const { dfVez } = await get('dfVez'); return dfVez && Date.now() - dfVez.em < 90 * 60e3 ? dfVez : null; };
+const adiarProprio = async (cert, h = 2) => { const { dfVolta } = await get('dfVolta'); await set({ dfVez: null, dfVolta: { ...dfVolta, [cert]: Date.now() + h * 3600e3 } }); };
+async function terminarProprio(p) {   // próxima visita desta empresa só daqui a 2 h: o DF demora para liberar
+  await adiarProprio(p.cert); await set({ dfPriv: null });
+  await chrome.windows.remove(p.janela).catch(() => {});
+  return cuidarProprios();
+}
+let cuidando = false;
+async function cuidarProprios() {
+  if (cuidando) return; cuidando = true;
+  try {
+    const x = await get(['df', 'dfAbrir', 'dfAbriuEm', 'dfRodando', 'dfFimEm', 'certProg']);
+    if (!x.certProg) return;
+    const p = await abaPriv();
+    if (p) {   // ninguém marcou a verificação em 40 min: passa para a próxima e volta nesta mais tarde
+      if (p.auto && Date.now() - p.em > 40 * 60e3) { marcarVerificacao(false); limparAlerta(); setTimeout(() => terminarProprio(p), 100); }
+      return;
+    }
+    const itens = x.df?.itens || [], agora = Date.now();
+    const normal = itens.some(i => !i.cert && i.estado === 'a_solicitar' && i.em > (x.dfFimEm || 0) && agora - i.em < 60 * 60e3);
+    const ocupada = agora - (x.dfRodando || 0) < 12 * 60e3 || agora - (x.dfAbriuEm || 0) < 3 * 60e3;
+    if (ocupada) return;
+    const { certTroca: t } = await get('certTroca'), usando = await chrome.storage.managed.get(['id', 'vez']).catch(() => ({}));
+    const trocando = t && usando.vez !== t.vez && agora - t.em < 17 * 60e3;   // esperando o Chrome ler a regra nova
+    if (normal && !await vezDeProprio()) { if (x.dfAbrir) setTimeout(() => abrirDf(false).catch(() => {}), 100); return; }
+    const { dfVolta = {}, regraEsc } = await get(['dfVolta', 'regraEsc']), vez = await vezDeProprio();
+    // Empresa visitada há menos de 2 h espera, a não ser que tenha pedido novo depois da visita.
+    const esperando = i => dfVolta[i.cert] > agora && !(i.estado === 'a_solicitar' && i.em > dfVolta[i.cert] - 2 * 3600e3);
+    const pend = itens.filter(i => i.cert && PEND_DF.includes(i.estado) && !esperando(i));
+    // 3.17.1: se a espera era pelo certificado do escritório e não há nada dele para pedir, passa direto para o da empresa.
+    if (trocando && (vez || !pend.length)) return;
+    for (const c of new Set(pend.filter(i => /^Falta entrar/.test(i.msg || '')).map(i => i.cert))) await avisarProprio(c, 'Na fila: entra com o certificado da empresa quando chegar a vez.');
+    if (pend.length && await chrome.extension.isAllowedIncognitoAccess()) {
+      const lista = await certificados();
+      pend.sort((a, b) => (b.cert === vez?.cert) - (a.cert === vez?.cert) || (b.estado === 'a_solicitar') - (a.estado === 'a_solicitar') || a.em - b.em);
+      for (const cert of new Set(pend.map(i => i.cert))) {
+        const c = acharCert(lista, cert);
+        if (!c) { await semCertificado(cert); continue; }
+        if (vez?.cert !== cert) await set({ dfVez: { cert, em: agora } });
+        try {
+          if (!await regraPronta(c)) {
+            const { certTroca } = await get('certTroca');
+            return avisarProprio(cert, `Trocando para o certificado desta empresa. A janela abre sozinha até as ${new Date(certTroca.em + 18 * 60e3).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}.`);
+          }
+        } catch (e) { await set({ dfVez: null }); return avisarProprio(cert, 'Não consegui trocar o certificado neste computador: ' + e.message); }
+        if ((await chrome.windows.getAll()).some(w => w.incognito)) return avisarProprio(cert, 'Feche as janelas anônimas do Chrome: a empresa entra com o certificado dela em uma janela nova.');
+        const w = await chrome.windows.create({ url: DF_DEC, incognito: true, focused: false });
+        await set({ dfVez: { cert, em: Date.now() }, dfPriv: { cert, nome: itens.find(i => i.cert === cert).nome, aba: w.tabs[0].id, janela: w.id, rodando: 0, auto: true, em: Date.now() } });
+        return avisarProprio(cert, 'Entrando com o certificado da empresa.');
+      }
+    }
+    // Nenhuma empresa da vez: volta para o certificado do escritório e libera a janela normal.
+    if (vez) await set({ dfVez: null });
+    if (!usando.id || usando.id !== regraEsc) {
+      const c = await certDoEscritorio();
+      if (c && !await regraPronta(c)) return;
+      if (c) await set({ regraEsc: c.id });
+    }
+    if (x.dfAbrir) setTimeout(() => abrirDf(false).catch(() => {}), 100);
+  } finally { cuidando = false; }
+}
+async function avisarProprio(cert, msg) {
+  const dls = await mudarDf(d => d.itens.filter(i => i.cert === cert && PEND_DF.includes(i.estado) && i.msg !== msg).map(i => { i.msg = msg; return i.dl; }));
+  for (const dl of new Set(dls)) await linhaDf(dl);
+}
+// Botão Cancelar da faixa: tira da fila as empresas com certificado próprio deste escritório que ainda não foram pedidas ao DF.
+async function cancelarProprios(esc) {
+  const dls = await mudarDf(d => {
+    const fora = new Set(d.itens.filter(i => i.cert && i.esc === esc && i.estado === 'a_solicitar').map(i => i.dl));
+    const certs = new Set(d.itens.filter(i => fora.has(i.dl)).map(i => i.cert));
+    d.itens = d.itens.filter(i => !fora.has(i.dl));
+    return { dls: [...fora], certs: [...certs] };
+  });
+  const { dfVolta = {} } = await get('dfVolta'), p = await abaPriv();
+  for (const c of dls.certs) delete dfVolta[c];   // pode pedir de novo na hora
+  await set({ dfVolta, dfVez: null });
+  if (p && dls.certs.includes(p.cert)) { await set({ dfPriv: null }); marcarVerificacao(false); limparAlerta(); await chrome.windows.remove(p.janela).catch(() => {}); }
+  return dls.dls.filter(x => !String(x).startsWith('x'));
+}
+async function semCertificado(cert) {   // marca o erro e segue para a próxima empresa
+  const { pc } = await get('pc'), msg = `O certificado desta empresa não está instalado no computador ${pc?.nome || 'que baixa'}, ou venceu.`;
+  const dls = await mudarDf(d => d.itens.filter(i => i.cert === cert && PEND_DF.includes(i.estado)).map(i => { Object.assign(i, { estado: 'erro', rev: 3, msg }); return i.dl; }));
+  for (const dl of new Set(dls)) await linhaDf(dl);
+}
+async function estadoCertificados() {
+  const base = { id: chrome.runtime.id, anonima: await chrome.extension.isAllowedIncognitoAccess() };
+  let lista; try { lista = await certificados(); } catch (e) { return { ...base, programa: false, motivo: e.message }; }
+  return { ...base, programa: true, versao: (await get('certProg')).certProg, certificados: lista.map(({ doc, nome, validade }) => ({ doc, nome, validade })), escritorio: (await certDoEscritorio(lista))?.doc || null };
+}
+async function escolherCertEscritorio(doc) {
+  const c = acharCert(await certificados(), doc); if (!c) throw new Error('Este certificado não está instalado neste computador, ou venceu.');
+  await set({ certEsc: c.doc });
+  if (!await vezDeProprio()) await regraPronta(c);
+  return true;
+}

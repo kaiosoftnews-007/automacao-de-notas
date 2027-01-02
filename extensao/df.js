@@ -15,18 +15,48 @@
   const pag = (acao, arg) => bg({ tipo: 'dfPagina', acao, arg });
   const norm = t => String(t || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toUpperCase().replace(/\s+/g, ' ');
 
+  // 3.17.0: com o programa do certificado instalado, clica em "entrar com certificado". O Chrome usa o certificado sem perguntar.
+  // 3.17.4: a página inicial (agnet) tem links de ajuda com a palavra "certificado": ali o primeiro clique é sempre no "Entrar".
+  // Depois dele, vale o que apareceu de novo na tela (o Entrar pode abrir um menu ou uma janela na mesma página).
+  async function entrarSozinho() {
+    if (!(await bg({ tipo: 'dfEntraSozinho' }).catch(() => false))) return false;
+    const visivel = e => !!(e.offsetParent || e.getClientRects().length);
+    const falas = e => [e.innerText, e.value, e.title, e.alt, e.getAttribute('aria-label'), e.querySelector?.('img')?.alt].filter(x => typeof x === 'string').map(x => x.replace(/\s+/g, ' ').trim()).filter(Boolean);
+    const clicaveis = () => [...document.querySelectorAll('a,button,input[type=button],input[type=submit],input[type=image],[role=button],[onclick],span,div,li')]
+      .filter(e => visivel(e) && (e.matches('a,button,input,[role=button],[onclick]') || !e.children.length && !e.closest('a,button,[role=button],[onclick]')));
+    const ehCert = e => { const t = falas(e).join(' '), h = e.getAttribute('href') || '';
+      return (/certificado/i.test(t) || /certificado/i.test(h)) && t.length < 120 && !/instal|ajuda|manual|baixar|emiti|emiss|renov|d[úu]vida|requisito|como |o que/i.test(t); };
+    const ehEntrar = e => falas(e).some(t => /^(entrar|acessar|login|fazer login)$/i.test(t));
+    const inicial = /^agnet\./.test(location.hostname), ja = new Set();
+    for (let passo = 0; passo < 4; passo++) {
+      const n = +(sessionStorage.getItem('anDfLogin') || 0); if (n >= 6) return false;
+      const lista = clicaveis().filter(e => !ja.has(e)), entrou = Date.now() - +(sessionStorage.getItem('anDfEntrar') || 0) < 60e3;
+      const certs = lista.filter(ehCert).sort((a, b) => /certificadodigital/i.test(b.getAttribute('href') || '') - /certificadodigital/i.test(a.getAttribute('href') || '') || falas(a).join(' ').length - falas(b).join(' ').length);
+      const entrar = ![...document.querySelectorAll('input[type=password]')].some(visivel) && lista.find(ehEntrar);
+      const alvo = inicial && !entrou ? entrar : certs.find(e => !e.dataset.anAntes) || entrar;
+      if (!alvo) return false;
+      if (inicial && alvo === entrar) { sessionStorage.setItem('anDfEntrar', Date.now()); certs.forEach(e => { e.dataset.anAntes = '1'; }); }   // já estavam na tela antes: são ajuda, não login
+      ja.add(alvo); sessionStorage.setItem('anDfLogin', n + 1);
+      alvo.setAttribute('data-an-clicar', '1'); await bg({ tipo: 'clicar' }).catch(() => alvo.click());
+      await dorme(5000);   // se a página mudou, esta rotina recomeça na nova
+    }
+    return false;
+  }
+
   async function rodar() {
     if (!(await bg({ tipo: 'dfMinhaAba' }).catch(() => false))) return;   // aba aberta por você: não mexe
     if (!location.pathname.toUpperCase().startsWith('/DEC')) {
       // Já entrou (área restrita): vai para o DEC. Senão é a tela de login com certificado: avisa.
       await dorme(3000);
       if (/\/Inicio\/Restrita/i.test(location.pathname) || /área restrita do Portal/i.test(document.body?.innerText || '')) { location.href = DEC; return; }
+      if (await entrarSozinho()) return;
       await dorme(20e3);
       return bg({ tipo: 'dfLogin' }).catch(() => {});
     }
     let e = null;
     for (let i = 0; i < 60; i++) { e = await pag('estado').catch(() => null); if (e?.pronto) break; await dorme(1000); }
     if (!e?.pronto) return bg({ tipo: 'dfLogin' }).catch(() => {});   // DEC não abriu: provavelmente pediu o login
+    sessionStorage.removeItem('anDfLogin');
     await bg({ tipo: 'dfOk' }).catch(() => {});
     await bg({ tipo: 'dfRodando' }).catch(() => {});
     try {
@@ -142,13 +172,12 @@
       try {
         await bg({ tipo: 'dfBaixar', id: it.id, hash: p.hash });
       } catch (er) {
-        await bg({ tipo: 'dfMarcar', id: it.id, patch: { msg: er.message } }).catch(() => {});
+        // Sem internet: tenta na próxima volta. Outro problema: até 3 vezes, depois marca o erro e segue as outras empresas.
+        const semNet = navigator.onLine === false || /sem internet|failed to fetch/i.test(er.message), vezes = (it.falhas || 0) + (semNet ? 0 : 1);
+        await bg({ tipo: 'dfMarcar', id: it.id, patch: { falhas: vezes, msg: er.message, ...(vezes >= 3 ? { estado: 'erro', falhas: 0, rev: 3 } : {}) } }).catch(() => {});
         continue;
       }
-      await dorme(4000);
-      // 3.13.8: conta os XMLs do pacote (o DF não informa a quantidade) para o painel mostrar entrada/saída.
-      const c = await pag('contar', p.hash).catch(() => null);
-      if (c?.ok) await bg({ tipo: 'dfQtd', id: it.id, n: c.n }).catch(() => {});
+      await dorme(1500);
     }
     // Tira da lista do DF o que já foi baixado há mais de 15 min (libera espaço na fila de pedidos).
     itens = (await bg({ tipo: 'dfItens' })) || [];

@@ -8,12 +8,18 @@
   window.__automacaoNotas = true;
 
   const CONSULTA = 'https://nfeweb.sefaz.go.gov.br/nfeweb/sites/nfe/consulta-notas-recebidas';
-  const ESPERA_VERIFICACAO = 10 * 60e3, ESPERA_RESULTADO = 3 * 60e3, PAUSA = 1500, MAX_HIST = 90;
+  const ESPERA_VERIFICACAO = 10 * 60e3, ESPERA_RESULTADO = 3 * 60e3, ESPERA_LIMPA = 30e3, PAUSA = 1500, MAX_HIST = 30;   // 30 x 20 s = 10 min esperando a Sefaz gerar o arquivo
   const $ = (s, r = document) => r.querySelector(s);
   const $$ = (s, r = document) => [...r.querySelectorAll(s)];
   const dorme = ms => new Promise(r => setTimeout(r, ms));
   const visivel = e => !!(e && (e.offsetParent || e.getClientRects().length));
-  const texto = () => document.body?.innerText || '';
+  // Texto da tela da Sefaz, sem a caixa da extensão (ela repete as mensagens de erro e confundiria a leitura).
+  const texto = () => {
+    const c = document.getElementById('an-caixa'); if (c) c.style.visibility = 'hidden';
+    const t = document.body?.innerText || ''; if (c) c.style.visibility = '';
+    return t;
+  };
+  const SEM_PERMISSAO = /n[ãa]o (tem|possui) permiss[ãa]o/i;
   const bg = m => new Promise((ok, err) => chrome.runtime.sendMessage(m, r => r?.erro ? err(new Error(r.erro)) : ok(r?.ok)));
   const ler = async () => (await chrome.storage.local.get('exec')).exec || null;
   const gravar = exec => chrome.storage.local.set({ exec: exec && { ...exec, atualizado: Date.now() } });
@@ -44,7 +50,7 @@
 
   function montar() {
     if (caixa) return;
-    caixa = document.createElement('div');
+    caixa = document.createElement('div'); caixa.id = 'an-caixa';
     caixa.style.cssText = 'position:fixed;top:8px;right:8px;width:340px;max-height:92vh;overflow:auto;z-index:2147483647;background:#fff;border:2px solid #1F3864;border-radius:8px;font:13px Arial;color:#172033;box-shadow:0 4px 16px #0004;padding:10px';
     caixa.innerHTML = `
       <div style="font-weight:bold;color:#1F3864">Automação de Notas</div>
@@ -179,30 +185,61 @@
   // ---------------------------------------------------------------- consultas
   async function falhar(item, msg) { item.etapa = 'erro'; item.msg = msg; await banco(item, { status: 'erro', mensagem: msg.slice(0, 400) }); return irForm(); }
 
-  async function preencherEPesquisar(item) {
-    if (!/^\d{9}$/.test(item.ie)) return falhar(item, `Inscrição estadual ${item.ie} inválida: em Goiás ela tem 9 números. Corrija no cadastro da empresa.`);
+  const radioTipo = item => $(`input[name=cmpTipoNota][value="${item.tipo === 'entrada' ? 0 : 1}"]`);
+  function preencher(item) {
     setar('#cmpDataInicial', st.ini); setar('#cmpDataFinal', st.fim); setar('#cmpNumIeDest', item.ie);
-    const radio = $(`input[name=cmpTipoNota][value="${item.tipo === 'entrada' ? 0 : 1}"]`);
+    const radio = radioTipo(item);
     if (!radio) throw new Error('opção Entrada/Saída não encontrada na tela');
     radio.click();
     if ($('#cmpModelo')) setar('#cmpModelo', { todos: '-', 55: '55', 65: '65' }[item.modelo] || '-');
     if ($('#cmpExbNotasCanceladas')) setar('#cmpExbNotasCanceladas', item.canceladas ? '2' : '1');
+  }
+  const preenchido = item => so($('#cmpNumIeDest')?.value) === item.ie && !!radioTipo(item)?.checked
+    && $('#cmpDataInicial')?.value === st.ini && $('#cmpDataFinal')?.value === st.fim;
+
+  // 3.15.1 (regra do Kaio): só para tudo se for internet. Qualquer outro problema marca o erro, pula e segue.
+  async function semInternet() {
+    if (navigator.onLine === false) return true;
+    try { await bg({ tipo: 'api', caminho: 'escritorios?select=id&limit=1' }); return false; }
+    catch (e) { return /fetch|network|internet|timeout|timed out/i.test(e.message) && !/^\d{3}:/.test(e.message); }
+  }
+  const pular = async (item, motivo) => await semInternet() ? parar(item, 'Este computador ficou sem internet.') : falhar(item, motivo);
+
+  async function preencherEPesquisar(item) {
+    if (!/^\d{9}$/.test(item.ie)) return falhar(item, `Inscrição estadual ${item.ie} inválida: em Goiás ela tem 9 números. Corrija no cadastro da empresa.`);
+    preencher(item);
     item.etapa = 'consultando'; item.clicou = false; item.t0 = Date.now();
     await banco(item, { status: 'processando' }); await gravar(st);
     dizer(`${item.nome} · ${item.tipo}: aguardando a verificação da Sefaz...`);
     if (!(await esperarVerificacao('#filtro'))) return dizer((await ler())?.rodando ? 'Ninguém clicou na verificação em 10 min. Clique em Continuar quando puder.' : 'Pausado.');
     const b = $('#btnPesquisar'); if (!b) throw new Error('botão Pesquisar não encontrado');
-    item.clicou = true; await gravar(st); dizer(`${item.nome} · ${item.tipo}: consultando...`);
+    // 3.15.1: a tela pode limpar os campos enquanto a verificação roda; confere logo antes de pesquisar.
+    for (let i = 0; i < 3 && !preenchido(item); i++) { preencher(item); await dorme(500); }
+    if (so($('#cmpNumIeDest').value) !== item.ie) throw new Error('a inscrição estadual não ficou preenchida');
+    item.recusaAntes = SEM_PERMISSAO.test(texto());
+    item.clicou = true; item.clicouEm = Date.now(); dizer(`${item.nome} · ${item.tipo}: consultando...`); await gravar(st);
     await clicar(b);
     await dorme(4000); lerResultado(item);     // se a tela não recarregar, lê daqui mesmo
   }
 
   async function lerResultado(item) {
-    const t0 = Date.now();
+    const t0 = Date.now(); let limpaEm = 0;
     while (Date.now() - t0 < ESPERA_RESULTADO) {
       const t = texto(), m = t.match(/Total de notas:\s*(\d+)/i);
       if (m && +m[1] > 0) { item.n = +m[1]; return pedirDownload(item); }
-      if (m || /sem resultado|nenhum[a]? (nota|registro|resultado)|n[ãa]o (foram )?encontrad/i.test(t)) {
+      // 3.15.2 (como no Orbi): o contador não tem acesso a esta empresa. Marca o erro na hora e segue.
+      if ($('#cmpNumIeDest') && !item.recusaAntes && SEM_PERMISSAO.test(t)) return recusada(item, t.split(/\n/).find(l => SEM_PERMISSAO.test(l)));
+      // 3.15.1: a Sefaz recebeu a consulta em branco e devolveu a tela vazia. Não é erro da empresa: preenche e pesquisa de novo.
+      const limpa = $('#cmpNumIeDest') && so($('#cmpNumIeDest').value) !== item.ie;
+      if (!limpa) limpaEm = 0; else limpaEm = limpaEm || Date.now();
+      if (limpa && !m && (/inscri[çc][ãa]o estadual [ée] obrigat/i.test(t) || Date.now() - limpaEm > ESPERA_LIMPA)) {
+        item.vazio = (item.vazio || 0) + 1; item.etapa = 'pendente'; item.clicou = false;
+        if (item.vazio > 2) { item.vazio = 0; return pular(item, 'A tela da Sefaz apagou a inscrição antes de pesquisar (tentei 3 vezes). O cadastro da empresa está certo.'); }
+        dizer(`${item.nome} · ${item.tipo}: a Sefaz limpou a tela; preenchendo de novo (${item.vazio}/2)...`);
+        return irForm();
+      }
+      // "Sem notas" por texto só vale com a inscrição pesquisada ainda na tela (tela limpa = a Sefaz não pesquisou).
+      if (m || so($('#cmpNumIeDest')?.value) === item.ie && /sem resultado|nenhum[a]? (nota|registro|resultado)|n[ãa]o (foram )?encontrad/i.test(t)) {
         item.etapa = 'sem_notas'; item.n = 0; await banco(item, { status: 'sem_notas', qtd_notas: 0, mensagem: null }); return irForm();
       }
       await dorme(1500);
@@ -210,24 +247,24 @@
     const aviso = $$('.alert,.erro,.error,.msg,.mensagem,.text-danger,.invalid-feedback,[role=alert]')
       .filter(e => visivel(e) && !caixa.contains(e)).map(e => e.innerText.trim()).filter(Boolean).join(' | ');
     if (aviso) return falhar(item, 'A Sefaz respondeu: ' + aviso.slice(0, 200));
-    // Portal lento: tenta a mesma consulta mais uma vez antes de marcar erro.
-    item.tent = (item.tent || 0) + 1;
-    if (item.tent < 2) {
-      item.etapa = 'pendente'; item.clicou = false; await gravar(st);
-      dizer(`${item.nome} · ${item.tipo}: a Sefaz está lenta; tentando de novo em 20 s...`);
-      return irForm(20e3);
-    }
-    return parar(item, 'A Sefaz demorou mais de 3 minutos para responder (tentei 2 vezes).');
+    return pular(item, 'A Sefaz demorou mais de 3 minutos para responder.');
+  }
+
+  async function recusada(item, aviso) {
+    const motivo = `A Sefaz recusou a consulta: "${String(aviso || '').trim().replace(/\s+/g, ' ').slice(0, 160)}". Confira se o contador tem acesso a esta empresa na Sefaz.`;
+    if (/inscri/i.test(aviso || ''))   // a recusa é da inscrição: o outro lado (entrada ou saída) daria o mesmo erro
+      for (const i of st.fila.filter(i => i !== item && i.ie === item.ie && i.etapa === 'pendente')) { i.etapa = 'erro'; i.msg = motivo; await banco(i, { status: 'erro', mensagem: motivo }); }
+    return falhar(item, motivo);
   }
 
   async function pedirDownload(item) {
     const todos = porTexto(/Baixar todos os arquivos/i, 'button,a,input[type=button],input[type=submit]')[0];
-    if (!todos) return parar(item, `Achei ${item.n} nota(s), mas não o botão "Baixar todos os arquivos".`);
+    if (!todos) return pular(item, `Achei ${item.n} nota(s), mas não o botão "Baixar todos os arquivos".`);
     await clicar(todos); await dorme(1200);
     const opcao = porTexto(item.eventos ? /Baixar documentos e eventos/i : /Baixar somente documentos/i)[0];
     if (opcao) { (opcao.htmlFor ? document.getElementById(opcao.htmlFor) : $('input', opcao) || opcao).click(); await dorme(600); }
     const baixar = porTexto(/^Baixar$/i, 'button,a,input[type=button],input[type=submit]').pop();
-    if (!baixar) return parar(item, 'Não achei o botão "Baixar" para confirmar o pedido.');
+    if (!baixar) return pular(item, 'Não achei o botão "Baixar" para confirmar o pedido.');
     item.etapa = 'pedindo'; item.pedidoEm = Date.now(); await gravar(st);
     await clicar(baixar); await dorme(3000);
     for (let i = 0; i < 15 && !naTelaHistorico(); i++) await dorme(1000);   // o Baixar leva para o Histórico
@@ -275,7 +312,7 @@
   }
 
   // ---------------------------------------------------------------- parar e continuar
-  // 3.15.0: falha de internet, da Sefaz ou do envio para tudo. Quem continuar segue desta empresa; o que já foi não é refeito.
+  // 3.15.0: sem internet, para tudo (3.15.1: os outros problemas só pulam a empresa). Quem continuar segue desta empresa; o que já foi não é refeito.
   async function parar(item, motivo) {
     if (['consultando', 'pedindo'].includes(item.etapa) && !item.pedidoEm) { item.etapa = 'pendente'; item.clicou = false; }
     item.msg = motivo; item.tent = 0;
@@ -318,7 +355,7 @@
     // Não depende do relógio do computador: para cada IE, as N linhas mais recentes do histórico são os
     // N pedidos desta rodada (entrada e saída), na mesma ordem em que foram feitos.
     const pares = [], porIe = {};
-    for (const item of st.fila.filter(i => i.pedidoEm && ['pedido', 'baixado'].includes(i.etapa) || i.etapa === 'pedido'))
+    for (const item of st.fila.filter(i => i.pedidoEm && (['pedido', 'baixado'].includes(i.etapa) || i.linha) || i.etapa === 'pedido'))
       (porIe[item.ie] = porIe[item.ie] || []).push(item);
     for (const [ie, itens] of Object.entries(porIe)) {
       itens.sort((a, b) => (a.pedidoEm || 0) - (b.pedidoEm || 0));
@@ -331,13 +368,13 @@
     for (const [item, tr] of pares) {
       const link = $('a[href*="download" i],a[href],button:not([disabled])', tr);
       if (/processando|em process|aguard|fila|pendente/i.test(tr.innerText) || !link) continue;
-      if (/erro|falh|expirad/i.test(tr.innerText)) { st.histUsadas.push(chave(tr)); item.etapa = 'erro'; item.msg = 'A Sefaz não gerou o arquivo: ' + tr.innerText.replace(/\s+/g, ' ').slice(0, 100); await banco(item, { status: 'erro', mensagem: item.msg }); continue; }
+      if (/erro|falh|expirad/i.test(tr.innerText)) { st.histUsadas.push(chave(tr)); item.linha = true; item.etapa = 'erro'; item.msg = 'A Sefaz não gerou o arquivo: ' + tr.innerText.replace(/\s+/g, ' ').slice(0, 100); await banco(item, { status: 'erro', mensagem: item.msg }); continue; }
       // 3.15.0: lê o ZIP aqui mesmo e manda para o site (Google Drive ou "Salvar neste computador"). Não passa mais por Downloads.
       dizer(`Enviando para o site: ${item.nome} · ${item.tipo}...`);
       await banco(item, { status: 'processando', qtd_notas: item.n, mensagem: 'Enviando o ZIP para o site...' });
       const r = await mandarParaSite(item, link);
-      if (r.pular) { st.histUsadas.push(chave(tr)); item.etapa = 'erro'; item.msg = r.erro; await banco(item, { status: 'erro', mensagem: r.erro }); await gravar(st); continue; }
-      if (r.erro) return parar(item, r.erro);
+      if (r.erro && (r.pular || !await semInternet())) { st.histUsadas.push(chave(tr)); item.linha = true; item.etapa = 'erro'; item.msg = r.erro; await banco(item, { status: 'erro', mensagem: r.erro }); await gravar(st); continue; }
+      if (r.erro) return parar(item, 'Este computador ficou sem internet.');
       st.histUsadas.push(chave(tr)); item.etapa = 'baixado'; item.msg = ''; await gravar(st);
     }
     const proxima = async () => {                     // empresa terminada: segue para a próxima ou encerra
@@ -347,7 +384,10 @@
     };
     if (!pend().length) return proxima();
     if (++st.tentHist > MAX_HIST) {
-      return parar(pend()[0], linhas.length ? 'A Sefaz não gerou o arquivo em 30 minutos.' : 'Não consegui ler o Histórico de Downloads.');
+      if (await semInternet()) return parar(pend()[0], 'Este computador ficou sem internet.');
+      const motivo = linhas.length ? 'A Sefaz não gerou o arquivo em 10 minutos.' : 'Não consegui ler o Histórico de Downloads.';
+      for (const i of pend()) { i.etapa = 'erro'; i.msg = motivo; await banco(i, { status: 'erro', mensagem: motivo }); }
+      return proxima();
     }
     dizer(`${pend().map(i => `${i.nome} · ${i.tipo}`).join(', ')}: aguardando a Sefaz gerar o arquivo. Olho de novo em 20 s (${st.tentHist}/${MAX_HIST}).`);
     if (naHist) return recarregarHistorico();
@@ -395,6 +435,12 @@
 
   // ---------------------------------------------------------------- motor
   async function passo() {
+    // Página inteira de recusa: o login.js marca o erro da empresa e volta pelo portal.
+    if (!$('#cmpNumIeDest') && SEM_PERMISSAO.test(texto())) {
+      const e = await ler();
+      if (e?.rodando && e.fase === 'historico' && !e.histUrlRuim) await gravar({ ...e, histUrlRuim: true });   // o Histórico não abre direto pelo endereço
+      return;
+    }
     if (ocupado) return; ocupado = true;
     try {
       st = await ler(); montar(); desenhar();
@@ -425,13 +471,17 @@
       }
       if (!item) return await concluir();
       if (!$('#cmpNumIeDest')) {
-        if (++st.voltas > 3) return await parar(item, 'Não encontrei a tela "Baixar XML NFE" da Sefaz.');
+        if (++st.voltas > 3) {   // sem a tela nenhuma empresa baixa: na 3ª empresa seguida, para em vez de marcar erro em todas
+          st.voltas = 0; st.semTela = (st.semTela || 0) + 1;
+          const motivo = 'Não encontrei a tela "Baixar XML NFE" da Sefaz.';
+          return await (st.semTela < 3 ? pular(item, motivo) : parar(item, motivo + ' Aconteceu em 3 consultas seguidas.'));
+        }
         if (st.voltas === 2) st.urlForm = CONSULTA;
         return await irForm();
       }
-      st.voltas = 0;
+      st.voltas = 0; st.semTela = 0;
       if (!(await contadorCerto(item))) return;
-      try { await preencherEPesquisar(item); } catch (e) { await parar(item, `A tela da Sefaz não respondeu como esperado: ${e.message}.`); }
+      try { await preencherEPesquisar(item); } catch (e) { await pular(item, `A tela da Sefaz não respondeu como esperado: ${e.message}.`); }
     } catch (e) { dizer('Erro: ' + e.message); }
     finally { ocupado = false; if (st) gravar(st); }
   }

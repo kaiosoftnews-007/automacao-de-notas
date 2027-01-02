@@ -50,6 +50,7 @@ test('certificado, fila, notas, cancelamento, ZIP e permissões', { skip: !DB &&
     create schema storage; create table storage.buckets (id text primary key, name text, public boolean, file_size_limit bigint, allowed_mime_types text[]);
     create table storage.objects (bucket_id text, name text, updated_at timestamptz default now()); create function storage.foldername(n text) returns text[] language sql as $f$ select string_to_array(n, '/') $f$`);
   await q(readFileSync(new URL('../../migrations/0048_sefaz_guardada_no_site.sql', import.meta.url), 'utf8'));
+  await q(readFileSync(new URL('../../migrations/0052_sefaz_df_no_site.sql', import.meta.url), 'utf8'));
   await q(`insert into escritorios values ('${ESC}','Um',true),('${OUTRO}','Dois',true)`);
   await q(`insert into perfis values ('${ADMIN}','admin',null),('${COMUM}','escritorio','${OUTRO}')`);
   await q(`insert into empresas values ('${E1}','${ESC}','101','ALFA LTDA','11.111.111/0001-11',true),('${E2}','${ESC}','102','BETA LTDA','22.222.222/0001-22',true)`);
@@ -61,7 +62,7 @@ test('certificado, fila, notas, cancelamento, ZIP e permissões', { skip: !DB &&
   const atender = criarAtendimento({ q, tx, chaves: async () => ({ cofre: 'x'.repeat(32), fila: 'segredo' }), origens: ['https://painel.teste'],
     usuarioDoToken: async (k) => ({ admin: ADMIN, comum: COMUM })[k] ?? null,
     emSegundoPlano: (p) => { fundo.push(p); }, continuar: async () => { continuou++; }, retorno: 'https://x/google', painel: 'https://painel.teste', buscarGoogle: g.buscar,
-    armazem: { conferir: async () => {}, apagar: async (l) => { await q('delete from storage.objects where name = any($1)', [l]); apagados.push(...l); }, baixar: async (c) => { if (!site.has(c)) throw Object.assign(new Error('x'), { semArquivo: true }); return new TextEncoder().encode(site.get(c)); } },
+    armazem: { conferir: async () => {}, apagar: async (l) => { await q('delete from storage.objects where name = any($1)', [l]); apagados.push(...l); for (const x of l) site.delete(x); }, baixar: async (c) => { if (!site.has(c)) throw Object.assign(new Error('x'), { semArquivo: true }); return new TextEncoder().encode(site.get(c)); } },
     consultar: async ({ cnpj, nsu }) => { pedidos.push([cnpj, String(nsu)]); if (cnpj !== CNPJ) throw new ErroAdn('Sem procuração.', 'procuracao', 60); return String(nsu) === '0' ? lote : String(nsu) === '4' ? novidade : []; } });
   fim.push(() => pool.end());
   const base = 'https://x.supabase.co/nacional';
@@ -104,6 +105,15 @@ test('certificado, fila, notas, cancelamento, ZIP e permissões', { skip: !DB &&
   const [a, b] = p.empresas;
   assert.deepEqual([a.tomadas, a.prestadas, a.prestadas_canceladas, a.ret_irrf, a.status], [1, 1, 1, 1500, 'ok']);
   assert.ok(a.concluida_em); assert.equal(b.status, 'procuracao');
+  // Buscar de novo: antes de 1 hora espera (e diz até quando); depois, a data da última busca muda mesmo sem nota nova.
+  const denovo = await ok('buscar', { empresas: [E1], competencia: '2026-11' }); assert.deepEqual([denovo.novos, denovo.esperam, Boolean(denovo.ate)], [1, 1, true]);
+  await executar();
+  assert.ok((await ok('painel', { competencia: '2026-11' })).empresas.find((e) => e.id === E1).espera_ate);
+  await q(`update nacional.empresas set ultima_busca = now() - interval '3 days', proxima_busca = now() where company_id = '${E1}'`);
+  await q(`update nacional.consultas set concluida_em = now() - interval '3 days' where company_id = '${E1}'`);
+  assert.equal((await fila('segredo')).status, 202); await executar();
+  const refeita = (await ok('painel', { competencia: '2026-11' })).empresas.find((e) => e.id === E1);
+  assert.equal(refeita.espera_ate, null); for (const d of [refeita.ultima_busca, refeita.concluida_em]) assert.ok(Date.now() - new Date(d) < 60_000, 'a data da última busca tem que mudar');
   assert.equal((await ok('documentos', { competencia: '2026-11', empresa: E1, tipo: 'prestadas', pagina: 0 })).notas[0].cancelada, true);
 
   const zip = Buffer.from(await (await api('arquivos', { competencia: '2026-11' })).arrayBuffer());
@@ -204,14 +214,25 @@ test('certificado, fila, notas, cancelamento, ZIP e permissões', { skip: !DB &&
   await ok('buscar', { empresas: [E1], competencia: '2026-11' }); await executar();
   assert.equal((await q('select count(*)::int n from nacional.drive_arquivos')).rows[0].n, 3);
   // Sefaz guardada no site: vai para a mesma pasta; não mexe no que já está lá; atualiza só o que o painel salvou
-  const chegou = async (emp, tipo, conteudo) => { site.set(`${ESC}/2026-12/${emp}/${tipo}.zip`, conteudo); await q("insert into downloads (empresa_id, escritorio_id, competencia, tipo, status, guardado_em) values ($1, $2, '2026-12-01', $3, 'concluido', clock_timestamp())", [emp, ESC, tipo]); };
+  const guardar = async (emp, tipo, conteudo) => { const c = `${ESC}/2026-12/${emp}/${tipo}.zip`; site.set(c, conteudo); await q('delete from storage.objects where name = $1', [c]); await q("insert into storage.objects values ('notas-sefaz', $1, clock_timestamp())", [c]); };
+  const chegou = async (emp, tipo, conteudo) => { await guardar(emp, tipo, conteudo); await q("insert into downloads (empresa_id, escritorio_id, competencia, tipo, status, guardado_em) values ($1, $2, '2026-12-01', $3, 'concluido', clock_timestamp())", [emp, ESC, tipo]); };
   const noDrive = () => Object.fromEntries(g.filhos(g.filhos(notas).find((x) => x.name === '122026').id).map((x) => [x.name, g.ler(x.id)]));
   await chegou(E1, 'entrada', 'zip-1'); await chegou(E1, 'saida', 'zip-s'); assert.equal((await dr()).sefaz_pendentes, 2);
   await fila('segredo'); await executar(); assert.deepEqual(noDrive(), { 'Entrada_122026.zip': 'zip-1', 'Saida_122026.zip': 'zip-s' });
   assert.equal((await q('select count(*)::int n from downloads where drive_em is not null and drive_erro is null')).rows[0].n, 2); assert.equal((await dr()).sefaz_pendentes, 0);
+  assert.equal(site.size, 0, 'salvou no Drive: sai do site');
   await chegou(E1, 'entrada', 'zip-2'); await fila('segredo'); await executar(); assert.deepEqual(noDrive(), { 'Entrada_122026.zip': 'zip-2', 'Saida_122026.zip': 'zip-s' });
   g.falhar = 1; await chegou(E1, 'saida', 'zip-s3'); await fila('segredo'); await executar(); assert.match((await dr()).sefaz_erro, /ALFA LTDA: /); assert.equal((await q('select count(*)::int n from downloads where drive_erro is not null')).rows[0].n, 1);
-  assert.equal((await ok('driveenviar', { competencia: '2026-12' })).sefaz, 2); await executar(); assert.equal(noDrive()['Saida_122026.zip'], 'zip-s3');
+  assert.equal(site.size, 1, 'falhou: continua no site');
+  assert.equal((await ok('driveenviar', { competencia: '2026-12' })).sefaz, 1); await executar(); assert.equal(noDrive()['Saida_122026.zip'], 'zip-s3');
+  // DF: saída em dois ZIPs (NF-e e NFC-e) e entrada em um; só conta como salvo quando os dois foram
+  await guardar(E1, 'saida_nfe', 'df-55'); await guardar(E1, 'saida_nfce', 'df-65'); g.falhar = 1;
+  await q("insert into downloads (empresa_id, escritorio_id, competencia, tipo, status, guardado_em, partes) values ($1, $2, '2026-12-01', 'saida', 'concluido', clock_timestamp(), '{saida_nfe,saida_nfce}')", [E1, ESC]);
+  const ultimo = async () => (await q('select drive_em is not null as foi from downloads where partes is not null')).rows[0].foi;
+  await fila('segredo'); await executar(); assert.deepEqual([await ultimo(), site.size, (await dr()).sefaz_pendentes], [false, 1, 1]);
+  await q('update nacional.sefaz_fila set proxima = now()'); await fila('segredo'); await executar();
+  assert.deepEqual([await ultimo(), site.size, noDrive()['Saida_NFE_122026.zip'], noDrive()['Saida_NFCE_122026.zip']], [true, 0, 'df-55', 'df-65']);
+  apagados.length = 0;
   // 30 dias: apaga só o que venceu
   await q(`insert into storage.objects values ('notas-sefaz', 'velho.zip', now() - interval '31 days'), ('notas-sefaz', 'novo.zip', now() - interval '29 days')`);
   const limpar = (k) => atender(new Request(`${base}/limpar`, { method: 'POST', headers: { 'x-fila': k } }));
