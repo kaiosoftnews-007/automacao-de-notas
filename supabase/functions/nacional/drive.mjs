@@ -190,8 +190,8 @@ export function criarDrive({ q, armazem, exigir, cifrar, decifrar, chave, montar
 
   // ZIPs da Sefaz que estão no site e ainda não foram para o Drive.
   const enfileirarSefaz = (office, comp = null) => q(`insert into nacional.sefaz_fila (company_id, competence, tipo)
-    select distinct d.empresa_id, to_char(d.competencia, 'YYYY-MM'), d.tipo from public.downloads d
-    where d.escritorio_id = $1 and d.guardado_em > now() - interval '30 days' and ($2::date = d.competencia or $2 is null and d.drive_em is null)
+    select distinct d.empresa_id, to_char(d.competencia, 'YYYY-MM'), p from public.downloads d cross join unnest(coalesce(d.partes, array[d.tipo])) as p
+    where d.escritorio_id = $1 and d.guardado_em > now() - interval '30 days' and d.drive_em is null and ($2::date is null or $2 = d.competencia)
     on conflict (company_id, competence, tipo) do update set proxima = now(), tentativas = 0, erro = null`, [office, comp && `${comp}-01`]);
   const enfileirarSql = (filtro) => `insert into nacional.drive_fila (company_id, competence)
     select distinct x.company_id, x.competence from nacional.documentos x join nacional.empresas n on n.company_id = x.company_id and n.cnpj = x.cnpj
@@ -265,30 +265,38 @@ export function criarDrive({ q, armazem, exigir, cifrar, decifrar, chave, montar
     if (r.rowCount) await q(`insert into public.alertas (escritorio_id, tipo, titulo, detalhe, acao) values ($1, 'erro', 'Google Drive desconectado', $2, 'google_drive')`, [office, msg]);
   }
 
-  /** ZIPs da Sefaz guardados no site: mesma regra de pastas, um arquivo por tipo (Entrada_MMAAAA.zip, Saida_MMAAAA.zip). */
+  /** ZIPs da Sefaz guardados no site: mesma regra de pastas, um arquivo por tipo (Entrada, Saida; no DF, Saida_NFE e Saida_NFCE).
+   *  Salvou no Drive: sai do site na hora (pedido do Kaio). Se o envio falhar, fica no site e tenta de novo. */
+  const TITULO_SEFAZ = { entrada: 'Entrada', saida: 'Saida', saida_nfe: 'Saida_NFE', saida_nfce: 'Saida_NFCE' };
   async function enviarSefaz() {
-    const { rows } = await q(`select f.company_id, f.competence, f.tipo, f.tentativas, c.escritorio_id as office_id, c.codigo, c.razao_social as nome, c.pasta, r.pasta_destino as pasta_rotina, a.file_id, a.assinatura
+    const { rows } = await q(`select f.company_id, f.competence, f.tipo, f.tentativas, f.proxima::text as vez, c.escritorio_id as office_id, c.codigo, c.razao_social as nome, c.pasta, r.pasta_destino as pasta_rotina, a.file_id, a.assinatura
       from nacional.sefaz_fila f join public.empresas c on c.id = f.company_id
       join nacional.drive d on d.office_id = c.escritorio_id and not d.reconectar
       left join public.rotinas r on r.escritorio_id = c.escritorio_id
       left join nacional.sefaz_arquivos a on a.company_id = f.company_id and a.competence = f.competence and a.tipo = f.tipo
       where f.proxima <= now() order by f.proxima, c.escritorio_id, f.company_id limit 3`);
-    const sessoes = new Map();
-    const marcar = (f, campos, ...extra) => q(`update public.downloads set ${campos} where id = (select id from public.downloads where empresa_id = $1 and competencia = $2::date and tipo = $3 and guardado_em is not null order by guardado_em desc limit 1)`, [f.company_id, `${f.competence}-01`, f.tipo, ...extra]);
+    const sessoes = new Map(), lado = (f) => f.tipo.startsWith('saida') ? 'saida' : 'entrada';
+    const marcar = (f, campos, ...extra) => q(`update public.downloads set ${campos} where id = (select id from public.downloads where empresa_id = $1 and competencia = $2::date and tipo = $3 and guardado_em is not null order by guardado_em desc limit 1)`, [f.company_id, `${f.competence}-01`, lado(f), ...extra]);
+    const versao = async (caminho) => (await q("select updated_at::text as v from storage.objects where bucket_id = 'notas-sefaz' and name = $1", [caminho])).rows[0]?.v;
     for (const f of rows) {
       try {
         if (!sessoes.has(f.office_id)) sessoes.set(f.office_id, await abrir(f.office_id));
         const s = sessoes.get(f.office_id);
         const partes = partesDoDrive(f.pasta) ?? partesDoDrive(f.pasta_rotina) ?? partesDoDrive(s.pasta, true);
         if (!partes) throw new ErroDrive('Informe a pasta mãe no Drive.');
-        const zip = Buffer.from(await armazem.baixar(`${f.office_id}/${f.competence}/${f.company_id}/${f.tipo}.zip`));
+        const caminho = `${f.office_id}/${f.competence}/${f.company_id}/${f.tipo}.zip`, antes = await versao(caminho);
+        const zip = Buffer.from(await armazem.baixar(caminho));
         const destino = await pastaDoMes(s, partes, f), naPasta = await s.listar(destino.id, `mimeType != '${PASTA}'`, 'id,name,appProperties');
         const assinatura = createHash('sha256').update(destino.id).update(zip).digest('hex');
-        const id = await subir(s, destino, naPasta, { tipo: f.tipo, titulo: f.tipo === 'entrada' ? 'Entrada' : 'Saida', mes: mmaaaa(f.competence), empresa: f.company_id, salvo: f.file_id && f, assinatura, zip: () => zip });
+        const id = await subir(s, destino, naPasta, { tipo: f.tipo, titulo: TITULO_SEFAZ[f.tipo], mes: mmaaaa(f.competence), empresa: f.company_id, salvo: f.file_id && f, assinatura, zip: () => zip });
         if (id) await q(`insert into nacional.sefaz_arquivos (company_id, competence, tipo, file_id, assinatura) values ($1, $2, $3, $4, $5)
           on conflict (company_id, competence, tipo) do update set file_id = excluded.file_id, assinatura = excluded.assinatura, enviado_em = now()`, [f.company_id, f.competence, f.tipo, id, assinatura]);
-        await q('delete from nacional.sefaz_fila where company_id = $1 and competence = $2 and tipo = $3', [f.company_id, f.competence, f.tipo]);
-        await marcar(f, 'drive_em = now(), drive_erro = null');
+        // Se chegou um ZIP mais novo enquanto este subia, a fila e o arquivo novos ficam para a próxima volta.
+        const igual = antes && antes === await versao(caminho);
+        const saiu = await q('delete from nacional.sefaz_fila where company_id = $1 and competence = $2 and tipo = $3 and proxima = $4::timestamptz', [f.company_id, f.competence, f.tipo, f.vez]);
+        const falta = await q('select 1 from nacional.sefaz_fila where company_id = $1 and competence = $2 and tipo like $3', [f.company_id, f.competence, `${lado(f)}%`]);
+        if (!falta.rows.length) await marcar(f, 'drive_em = now(), drive_erro = null');
+        if (igual && saiu.rowCount) await armazem.apagar([caminho]).catch((e) => console.warn('ZIP já no Drive, mas não saiu do site:', e.message));   // a limpeza de 30 dias tira
         await q('update nacional.drive set ultimo_envio = now(), ultimo_erro = null where office_id = $1', [f.office_id]);
       } catch (e) {
         if (e.semArquivo) { await q('delete from nacional.sefaz_fila where company_id = $1 and competence = $2 and tipo = $3', [f.company_id, f.competence, f.tipo]); continue; }   // já foi apagado do site
