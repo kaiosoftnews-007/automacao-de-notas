@@ -1,7 +1,7 @@
-import { cnpjValido } from './cnpj.js?v=202701012215';
+import { cnpjValido } from './cnpj.js?v=202701012345';
 import { createClient } from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.49.4/+esm';
-import { SUPABASE_URL, SUPABASE_KEY } from './config.js?v=202701012215';
-import { criarTelaNacional } from './nacional.js?v=202701012215';
+import { SUPABASE_URL, SUPABASE_KEY } from './config.js?v=202701012345';
+import { criarTelaNacional } from './nacional.js?v=202701012345';
 
 const sb = createClient(SUPABASE_URL, SUPABASE_KEY);
 // Toda gravação feita pelo painel joga fora os dados guardados (guardado()), para a tela seguinte vir atualizada.
@@ -211,6 +211,7 @@ const ic = d => `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" str
 const ICO = {
   painel: 'M3 12l9-8 9 8M5 10v10h14V10', entregas: 'M4 6h16v14H4zM4 10h16M8 3v4M16 3v4', escritorios: 'M4 21V5h10v16M14 9h6v12M8 9h2M8 13h2M8 17h2',
   alertas: 'M12 3l9 16H3zM12 10v4M12 17h.01', acesso: 'M7 11V7a5 5 0 0110 0v4M5 11h14v10H5z', atualizacoes: 'M12 3v12M7 10l5 5 5-5M4 21h16',
+  certificados: 'M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6zM9 12l2 2 4-4',
   rotina: 'M12 7v5l3 2M12 3a9 9 0 100 18 9 9 0 000-18z', relatorios: 'M4 21V10M10 21V4M16 21v-8M21 21H3', importacao: 'M12 3v11M8 10l4 4 4-4M4 14v6h16v-6',
 };
 const haQuanto = t => {
@@ -229,7 +230,7 @@ function partesDoMenu(m, ativo) {
   const parados = pcs.filter(p => p.verificacao_desde && pcOnline(p));
   const itens = eAdmin()
     ? [['#/', 'Painel geral', 'painel'], ['#/entregas', 'Atividades mensais', 'entregas'], ['#/escritorios', 'Escritórios', 'escritorios'], ['#/importacao', 'Importação', 'importacao'], ['#/relatorios', 'Relatórios importação', 'relatorios'],
-       ['#/alertas', 'Alertas', 'alertas'], ['#/atualizacoes', 'Atualizações', 'atualizacoes']]
+       ['#/alertas', 'Alertas', 'alertas'], ['#/atualizacoes', 'Atualizações', 'atualizacoes'], ['#/certificados', 'Certificados', 'certificados']]
     : [['#/entregas', 'Atividades mensais', 'entregas'], ['#/escritorio/' + st.perfil.escritorio_id, 'Meu escritório', 'escritorios'], ['#/importacao', 'Importação', 'importacao'], ['#/relatorios', 'Relatórios importação', 'relatorios'],
        ['#/alertas', 'Alertas', 'alertas'], ['#/rotina/' + st.perfil.escritorio_id, 'Rotina automática', 'rotina']];
   st.itensMenu = itens;
@@ -1098,9 +1099,14 @@ function escolherAcessoDF(e, comecar = e.acesso_df) {
   const opcao = (v, t, d) => `<div class="opcao"><label class="chk" style="align-items:flex-start"><input type="radio" name="acesso" value="${v}" ${(comecar || 'escritorio') === v ? 'checked' : ''} style="margin-top:2px"><span><b>${t}</b><div class="sub">${d}</div></span></label></div>`;
   janelaForm('Acesso à Sefaz DF', `<div class="sub">${h(e.razao_social)} · ${h(e.cnpj)}</div>
     ${opcao('escritorio', 'Certificado do escritório', 'Para empresa que deu procuração ao escritório no Agênci@Net.')}
-    ${opcao('proprio', 'Certificado da própria empresa', 'Para quem não deu procuração. O certificado precisa estar instalado no Windows do computador que baixa. Ao baixar, você escolhe o certificado numa janela do Chrome.')}`, async f => {
+    ${opcao('proprio', 'Certificado da própria empresa', 'Para quem não deu procuração. O certificado precisa estar instalado no Windows do computador que baixa.<div id="certem"></div>')}`, async f => {
     await q(sb.from('empresas').update({ acesso_df: f.acesso.value }).eq('id', e.id));
     limparCache(); toast((e.acesso_df || 'escritorio') !== f.acesso.value ? 'Acesso salvo. Clique em Refazer para baixar com ele.' : 'Acesso salvo.');
+  });
+  certificadosAqui().then(x => {
+    const el = document.querySelector('#certem'); if (!el || !x?.programa) return;
+    const [t, ruim] = situacaoCert(certDaEmpresa(x, e.cnpj));
+    el.innerHTML = `<b style="color:var(--${ruim ? 'err' : 'ok'})">${ruim ? h(t) + '.' : `Certificado encontrado neste computador. ${h(t)}.`}</b>`;
   });
 }
 // Conversa com a extensão deste computador sobre o DF (3.14.0+).
@@ -1131,6 +1137,8 @@ async function quadroProprios(escritorioId) {
     if ($('#dfconf')) { $('#dfconf').onclick = () => extDf('dfConfig').catch(e => toast(e.message)); $('#dfok').onclick = () => quadroProprios(escritorioId); }
     return;
   }
+  if (r.sozinho) return pintar('DF com certificado próprio', `<div class="sub">Entram sozinhas, uma por vez, depois das que têm procuração. Se aparecer "Confirme que é humano", clique na caixinha.</div>
+    <div>${lista.map(x => `<div class="cont-lin"><div><b>${h((x.codigo ? x.codigo + ' - ' : '') + x.nome)}</b><div class="sub">${x.aberta ? 'Baixando agora' : x.pedir ? 'Na fila' : `Pedido feito ${haQuanto(x.desde)}. O DF pode levar até 2 dias para liberar.`}</div></div></div>`).join('')}</div>`);
   pintar('DF: entre com o certificado de cada empresa', `<div class="sub">Abre uma janela anônima do Chrome. Escolha o certificado da empresa e marque a verificação, se ela pedir. A extensão faz o resto, uma empresa por vez.</div>
     <div>${lista.map(x => `<div class="cont-lin"><div><b>${h((x.codigo ? x.codigo + ' - ' : '') + x.nome)}</b><div class="sub">${x.pedir ? 'Falta pedir as notas' : `Pedido feito ${haQuanto(x.desde)}. O DF pode levar até 2 dias para liberar; entre de novo para baixar.`}</div></div>
       ${x.aberta ? '<span class="pill mu">Janela aberta</span>' : ''}<button type="button" class="btn s ${x.pedir && !x.aberta ? 'p' : ''}" data-cert="${h(x.cert)}">${x.aberta ? 'Ir para a janela' : x.pedir ? 'Entrar com o certificado' : 'Ver se liberou'}</button></div>`).join('')}</div>`);
@@ -1193,7 +1201,7 @@ async function telaSefaz(id, aba = 'empresas') {
   const goias = b.empresas.filter(e => e.ie && !eDF(e)), noDF = b.empresas.filter(eDF).length;
   // Goiás entra com CPF e senha do contador; o DF, com o certificado aberto no Chrome.
   const celAcesso = e => {
-    if (eDF(e)) return `<button type="button" class="acesso" data-acesso-df="${e.id}" title="Clique para mudar o acesso">${e.acesso_df === 'proprio' ? '<span class="pill mu">Certificado próprio</span><div class="info sub">DF · da empresa</div>' : '<span class="pill cont">Procuração</span><div class="info sub">DF · certificado do escritório</div>'}</button>`;
+    if (eDF(e)) return `<button type="button" class="acesso" data-acesso-df="${e.id}" title="Clique para mudar o acesso">${e.acesso_df === 'proprio' ? `<span class="pill mu">Certificado próprio</span><div class="info sub" data-cert-de="${h(e.cnpj)}">DF · da empresa</div>` : '<span class="pill cont">Procuração</span><div class="info sub">DF · certificado do escritório</div>'}</button>`;
     if (!e.ie) return '—';
     const c = conts?.find(x => x.id === e.contador_id) || cred, falta = !c?.cpf || !c.senha_secret_id, ruim = c?.situacao === 'recusada';
     return `<button type="button" class="acesso" data-acesso="${e.id}" title="Clique para mudar o acesso"><span class="pill ${falta ? 'pe' : ruim ? 'er' : 'cont'}">Contador</span><div class="info ${falta || ruim ? 'er-t' : 'sub'}">${falta ? 'falta cadastrar' : ruim ? 'senha recusada' : h(c.nome || c.nome_contador || 'login do escritório')}</div></button>`;
@@ -1273,6 +1281,7 @@ async function telaSefaz(id, aba = 'empresas') {
   ligarImportacao(id);
   $('#comp').onchange = e => { st.comp = e.target.value; telaSefaz(id, aba); };
   $$('[data-aba]').forEach(t => t.onclick = () => { if (t.dataset.aba === 'config') return go(`#/importacao?esc=${id}&aba=config`); endereco(t.dataset.aba); telaSefaz(id, t.dataset.aba); });
+  if ($('[data-cert-de]')) certificadosAqui().then(x => { if (x?.programa) $$('[data-cert-de]').forEach(el => { const [t, ruim] = situacaoCert(certDaEmpresa(x, el.dataset.certDe)); el.textContent = 'DF · ' + t[0].toLowerCase() + t.slice(1); el.classList.toggle('er-t', ruim); el.classList.toggle('sub', !ruim); }); });
   $$('[data-acesso-df]').forEach(x => x.onclick = () => escolherAcessoDF(b.empresas.find(e => e.id === x.dataset.acessoDf), x.dataset.comecar));
   if (b.empresas.some(e => e.acesso_df === 'proprio')) quadroProprios(id);
   $$('[data-acesso]').forEach(x => x.onclick = () => conts?.length ? escolherContador(b.empresas.find(e => e.id === x.dataset.acesso), conts) : editarContador(id, { ...cred, padrao: true }));
@@ -1625,6 +1634,53 @@ async function telaAlertas(f = { aba: 'abertos', tipo: '', esc: '' }) {
     toast(`${n} ${n === 1 ? 'alerta resolvido' : 'alertas resolvidos'}.`); carregarMenu(true); rec();
   };
   ligarAlertas(() => rec());
+}
+
+// ---------- programa do certificado (Sefaz DF sem perguntar o certificado) ----------
+const ARQ_PROGRAMA = ['INSTALAR.bat', 'DESINSTALAR.bat', 'instalar.ps1', 'programa.ps1', 'programa.bat'];
+async function baixarPrograma(idExtensao) {
+  const { default: JSZip } = await import('https://cdn.jsdelivr.net/npm/jszip@3.10.1/+esm');
+  const zip = new JSZip(), pasta = 'programa-do-certificado/';
+  await Promise.all(ARQ_PROGRAMA.map(async a => {
+    const r = await fetch(`./data/certificado/${a}`, { cache: 'no-store' });
+    if (!r.ok) throw new Error('Não consegui baixar o programa. Tente de novo.');
+    zip.file(pasta + a, await r.arrayBuffer());
+  }));
+  zip.file(pasta + 'extensao-id.txt', idExtensao);   // o programa só responde a esta extensão
+  const link = document.createElement('a'); link.href = URL.createObjectURL(await zip.generateAsync({ type: 'blob' })); link.download = 'programa-do-certificado.zip';
+  document.body.appendChild(link); link.click(); link.remove(); setTimeout(() => URL.revokeObjectURL(link.href), 60000);
+}
+const extComCertificado = () => temExtensaoAqui() && cmpVer(document.documentElement.dataset.automacaoNotas, '3.17.0') >= 0;
+// Certificados do Windows deste computador, lidos pela extensão. null = sem extensão, versão antiga ou sem o programa.
+function certificadosAqui() {
+  if (!extComCertificado()) return Promise.resolve(null);
+  if (!st.certsP || Date.now() - st.certsEm > 60000) { st.certsEm = Date.now(); st.certsP = extDf('dfCertificados').catch(() => null); }
+  return st.certsP;
+}
+function certDaEmpresa(x, cnpj) {
+  const d = String(cnpj || '').toUpperCase().replace(/[^0-9A-Z]/g, ''), da = (x?.certificados || []).filter(c => c.doc === d || d.length === 14 && c.doc.length === 14 && c.doc.slice(0, 8) === d.slice(0, 8));
+  return da.sort((a, b) => b.validade.localeCompare(a.validade))[0] || null;
+}
+const dataCert = c => new Date(c.validade).toLocaleDateString('pt-BR');
+const situacaoCert = c => !c ? ['Não instalado neste computador', true] : new Date(c.validade) < new Date() ? [`Venceu em ${dataCert(c)}`, true] : [`Vence em ${dataCert(c)}`, false];
+async function telaCertificados() {
+  const vez = ++st.vez; st.certsP = null;
+  const pcs = await guardado('pcs', carregarPcs, txtPcs), nome = pcs.find(p => p.id === meuPc())?.nome;
+  const x = await certificadosAqui();
+  const validos = (x?.certificados || []).filter(c => new Date(c.validade) > new Date()).sort((a, b) => a.nome.localeCompare(b.nome));
+  const falta = !temExtensaoAqui() ? 'Abra esta página no computador que roda a extensão, com a extensão instalada.' : !extComCertificado() ? 'Atualize antes a extensão deste computador (3.17.0 ou mais nova), em Atualizações.' : !x ? 'A extensão não respondeu. Aperte F5.' : '';
+  await layout(vez, 'certificados', `
+    <div class="top"><div><h1>Certificados</h1><div class="sub">Para o Chrome entrar na Sefaz DF sem perguntar o certificado</div></div></div>
+    <section class="card pad" style="display:flex;align-items:center;gap:20px;flex-wrap:wrap"><div style="flex:1;min-width:260px"><h2>Este computador${nome ? ': ' + h(nome) : ''} ${x?.programa ? '<span class="pill ok" style="margin-left:6px">Instalado</span>' : ''}</h2>
+      <div class="sub" style="margin-top:4px">${falta || (x.programa ? 'O programa já está instalado. Não precisa executar de novo.' : 'O programa ainda não foi instalado aqui.')}</div></div>
+      <button type="button" class="btn ${x?.programa ? '' : 'p'}" style="padding:0 22px" id="baixarprog" ${falta ? 'disabled' : ''}>Baixar programa (.zip)</button></section>
+    ${x?.programa ? `<section class="card pad" style="display:flex;flex-direction:column;gap:10px"><h2>Certificado do escritório no DF</h2><div class="sub">Usado nas empresas com procuração.</div>
+      <label class="f" style="max-width:520px">Certificado<select id="certesc"><option value="">${x.escritorio ? '' : 'Escolha o certificado'}</option>${validos.map(c => `<option value="${h(c.doc)}" ${c.doc === x.escritorio ? 'selected' : ''}>${h(c.nome)} · vence em ${dataCert(c)}</option>`).join('')}</select></label></section>` : ''}
+    ${x?.programa && !x.anonima ? `<section class="card pad" style="display:flex;flex-direction:column;gap:10px"><h2>Falta um ajuste para as empresas com certificado próprio</h2><div class="sub">Clique no botão e ligue <b>Permitir no modo anônimo</b> na página que abrir. É uma vez só.</div><div><button type="button" class="btn s p" id="certanon">Abrir os detalhes da extensão</button></div></section>` : ''}
+    ${x?.programa ? '' : `<section class="card pad"><h2>Como instalar</h2><ol style="font-size:15px;line-height:2;padding-left:20px;margin:10px 0 0"><li>Clique em <b>Baixar programa</b>.</li><li>Extraia o arquivo e dê dois cliques em <b>INSTALAR</b>.</li><li>Confirme no Windows, feche todas as janelas do Chrome e abra de novo.</li></ol><div class="sub" style="margin-top:10px">É uma vez só por computador.</div></section>`}`);
+  $('#baixarprog').onclick = async ev => { const bt = ev.currentTarget; bt.disabled = true; try { await baixarPrograma(x.id); toast('Programa baixado. Extraia e execute INSTALAR.'); } catch (e) { toast(e.message); } bt.disabled = false; };
+  if ($('#certanon')) $('#certanon').onclick = () => extDf('dfConfig').catch(e => toast(e.message));
+  if ($('#certesc')) $('#certesc').onchange = async ev => { if (!ev.target.value) return; try { await extDf('dfCertEscritorio', ev.target.value); toast('Certificado do escritório salvo.'); } catch (e) { toast(e.message); } telaCertificados(); };
 }
 
 // ---------- atualizações da extensão ----------
@@ -2007,6 +2063,7 @@ async function rota() {
     if (p[0] === 'alertas') return await telaAlertas();
     if (p[0] === 'acesso') return go('#/importacao?' + new URLSearchParams({ ...(params.get('esc') && { esc: params.get('esc') }), aba: 'config' }));   // endereço antigo
     if (p[0] === 'atualizacoes') return await telaAtualizacoes();
+    if (p[0] === 'certificados') return await telaCertificados();
     if (p[0] === 'rotina' && p[1]) return await telaRotina(p[1], params.get('execucao'));
     go('#/');
   } catch (e) {

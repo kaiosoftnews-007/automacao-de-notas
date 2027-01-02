@@ -15,18 +15,35 @@
   const pag = (acao, arg) => bg({ tipo: 'dfPagina', acao, arg });
   const norm = t => String(t || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toUpperCase().replace(/\s+/g, ' ');
 
+  // 3.17.0: com o programa do certificado instalado, clica em "entrar com certificado". O Chrome usa o certificado sem perguntar.
+  async function entrarSozinho() {
+    if (!(await bg({ tipo: 'dfEntraSozinho' }).catch(() => false))) return false;
+    const n = +(sessionStorage.getItem('anDfLogin') || 0); if (n >= 3) return false;
+    const visivel = e => !!(e.offsetParent || e.getClientRects().length);
+    const fala = e => [e.innerText, e.value, e.title, e.alt, e.getAttribute('aria-label'), e.querySelector?.('img')?.alt].filter(Boolean).join(' ').replace(/\s+/g, ' ').trim();
+    const alvo = [...document.querySelectorAll('a,button,input[type=button],input[type=submit],input[type=image],[role=button],[onclick]')]
+      .filter(e => visivel(e) && (/certificado/i.test(fala(e)) || /certificado/i.test(e.getAttribute('href') || '')) && fala(e).length < 80 && !/instal|ajuda|manual|baixar|emiti|emiss|renov|d[úu]vida|requisito|como /i.test(fala(e)))
+      .sort((a, b) => /certificadodigital/i.test(b.getAttribute('href') || '') - /certificadodigital/i.test(a.getAttribute('href') || '') || fala(a).length - fala(b).length)[0];
+    if (!alvo) return false;
+    sessionStorage.setItem('anDfLogin', n + 1);
+    alvo.setAttribute('data-an-clicar', '1'); await bg({ tipo: 'clicar' }).catch(() => alvo.click());
+    return true;
+  }
+
   async function rodar() {
     if (!(await bg({ tipo: 'dfMinhaAba' }).catch(() => false))) return;   // aba aberta por você: não mexe
     if (!location.pathname.toUpperCase().startsWith('/DEC')) {
       // Já entrou (área restrita): vai para o DEC. Senão é a tela de login com certificado: avisa.
       await dorme(3000);
       if (/\/Inicio\/Restrita/i.test(location.pathname) || /área restrita do Portal/i.test(document.body?.innerText || '')) { location.href = DEC; return; }
+      if (await entrarSozinho()) return;
       await dorme(20e3);
       return bg({ tipo: 'dfLogin' }).catch(() => {});
     }
     let e = null;
     for (let i = 0; i < 60; i++) { e = await pag('estado').catch(() => null); if (e?.pronto) break; await dorme(1000); }
     if (!e?.pronto) return bg({ tipo: 'dfLogin' }).catch(() => {});   // DEC não abriu: provavelmente pediu o login
+    sessionStorage.removeItem('anDfLogin');
     await bg({ tipo: 'dfOk' }).catch(() => {});
     await bg({ tipo: 'dfRodando' }).catch(() => {});
     try {

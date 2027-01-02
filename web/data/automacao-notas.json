@@ -1,8 +1,8 @@
 {
-  "versao": "3.16.0",
+  "versao": "3.17.0",
   "mudancas": [
-    "Sefaz DF: as notas vão direto para o site, como em Goiás, sem passar por Downloads nem pelo organizador. Com Google Drive, vão para a pasta da empresa.",
-    "No DF, a saída vem em dois arquivos (NF-e e NFC-e) e a entrada em um só.",
-    "Erro em uma empresa do DF não para as outras: tenta até 3 vezes, marca o erro e segue."
+    "Sefaz DF sem perguntar o certificado: com o programa da página Certificados instalado no computador, a extensão entra sozinha.",
+    "Empresas do DF com certificado próprio entram sozinhas, uma por vez, depois das que têm procuração.",
+    "Sem o programa instalado, tudo continua como antes."
   ]
 }
