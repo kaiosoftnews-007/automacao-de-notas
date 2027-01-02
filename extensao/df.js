@@ -16,21 +16,31 @@
   const norm = t => String(t || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toUpperCase().replace(/\s+/g, ' ');
 
   // 3.17.0: com o programa do certificado instalado, clica em "entrar com certificado". O Chrome usa o certificado sem perguntar.
+  // 3.17.4: a página inicial (agnet) tem links de ajuda com a palavra "certificado": ali o primeiro clique é sempre no "Entrar".
+  // Depois dele, vale o que apareceu de novo na tela (o Entrar pode abrir um menu ou uma janela na mesma página).
   async function entrarSozinho() {
     if (!(await bg({ tipo: 'dfEntraSozinho' }).catch(() => false))) return false;
-    const n = +(sessionStorage.getItem('anDfLogin') || 0); if (n >= 4) return false;
     const visivel = e => !!(e.offsetParent || e.getClientRects().length);
-    const fala = e => [e.innerText, e.value, e.title, e.alt, e.getAttribute('aria-label'), e.querySelector?.('img')?.alt].filter(Boolean).join(' ').replace(/\s+/g, ' ').trim();
-    const botoes = [...document.querySelectorAll('a,button,input[type=button],input[type=submit],input[type=image],[role=button],[onclick]')].filter(visivel);
-    const alvo = botoes
-      .filter(e => (/certificado/i.test(fala(e)) || /certificado/i.test(e.getAttribute('href') || '')) && fala(e).length < 80 && !/instal|ajuda|manual|baixar|emiti|emiss|renov|d[úu]vida|requisito|como /i.test(fala(e)))
-      .sort((a, b) => /certificadodigital/i.test(b.getAttribute('href') || '') - /certificadodigital/i.test(a.getAttribute('href') || '') || fala(a).length - fala(b).length)[0]
-      // 3.17.3: a página inicial do DF (agnet) só tem o botão "Entrar", que leva à escolha do certificado. Com campo de senha na tela, não clica.
-      || (![...document.querySelectorAll('input[type=password]')].some(visivel) && botoes.find(e => /^entrar$/i.test(fala(e))));
-    if (!alvo) return false;
-    sessionStorage.setItem('anDfLogin', n + 1);
-    alvo.setAttribute('data-an-clicar', '1'); await bg({ tipo: 'clicar' }).catch(() => alvo.click());
-    return true;
+    const falas = e => [e.innerText, e.value, e.title, e.alt, e.getAttribute('aria-label'), e.querySelector?.('img')?.alt].filter(x => typeof x === 'string').map(x => x.replace(/\s+/g, ' ').trim()).filter(Boolean);
+    const clicaveis = () => [...document.querySelectorAll('a,button,input[type=button],input[type=submit],input[type=image],[role=button],[onclick],span,div,li')]
+      .filter(e => visivel(e) && (e.matches('a,button,input,[role=button],[onclick]') || !e.children.length && !e.closest('a,button,[role=button],[onclick]')));
+    const ehCert = e => { const t = falas(e).join(' '), h = e.getAttribute('href') || '';
+      return (/certificado/i.test(t) || /certificado/i.test(h)) && t.length < 120 && !/instal|ajuda|manual|baixar|emiti|emiss|renov|d[úu]vida|requisito|como |o que/i.test(t); };
+    const ehEntrar = e => falas(e).some(t => /^(entrar|acessar|login|fazer login)$/i.test(t));
+    const inicial = /^agnet\./.test(location.hostname), ja = new Set();
+    for (let passo = 0; passo < 4; passo++) {
+      const n = +(sessionStorage.getItem('anDfLogin') || 0); if (n >= 6) return false;
+      const lista = clicaveis().filter(e => !ja.has(e)), entrou = Date.now() - +(sessionStorage.getItem('anDfEntrar') || 0) < 60e3;
+      const certs = lista.filter(ehCert).sort((a, b) => /certificadodigital/i.test(b.getAttribute('href') || '') - /certificadodigital/i.test(a.getAttribute('href') || '') || falas(a).join(' ').length - falas(b).join(' ').length);
+      const entrar = ![...document.querySelectorAll('input[type=password]')].some(visivel) && lista.find(ehEntrar);
+      const alvo = inicial && !entrou ? entrar : certs.find(e => !e.dataset.anAntes) || entrar;
+      if (!alvo) return false;
+      if (inicial && alvo === entrar) { sessionStorage.setItem('anDfEntrar', Date.now()); certs.forEach(e => { e.dataset.anAntes = '1'; }); }   // já estavam na tela antes: são ajuda, não login
+      ja.add(alvo); sessionStorage.setItem('anDfLogin', n + 1);
+      alvo.setAttribute('data-an-clicar', '1'); await bg({ tipo: 'clicar' }).catch(() => alvo.click());
+      await dorme(5000);   // se a página mudou, esta rotina recomeça na nova
+    }
+    return false;
   }
 
   async function rodar() {
