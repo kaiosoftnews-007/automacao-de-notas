@@ -572,6 +572,16 @@ async function solicitarDf(m, emps, soDf) {
   const sozinho = (await get('certProg')).certProg && await chrome.extension.isAllowedIncognitoAccess();
   const falta = sozinho ? 'Na fila: entra com o certificado da empresa depois das que têm procuração.' : `Falta entrar com o certificado da empresa: abra o painel no computador ${pc?.nome || 'que baixa'}, em Importação, Sefaz.`;
   await mudarDf(d => { for (const e of emps) for (const i of d.itens) if (i.empresa_id === e.id && i.estado === 'a_solicitar' && (i.cert || null) !== certDe(e)) Object.assign(i, { cert: certDe(e), tent: 0, msg: certDe(e) ? falta : null }); });
+  // 3.17.5: pedido de uma empresa só, que já está esperando o DF = recomeçar. Pede de novo e confere se o DF já liberou.
+  // (O DF não duplica: responde "já existe pedido anterior".)
+  if (emps.length === 1 && soDf && String(m.ie || '').split(/[,;\s]+/).filter(Boolean).length === 1) {
+    const aberta = await abaPriv(), dls = aberta?.cert === certDe(emps[0]) && aberta ? [] : await mudarDf(d => {
+      const pend = new Set(d.itens.filter(i => i.empresa_id === emps[0].id && i.comp === comp && PEND_DF.includes(i.estado)).map(i => i.dl));
+      for (const i of d.itens) if (pend.has(i.dl) && i.estado !== 'baixado') Object.assign(i, { estado: 'a_solicitar', tent: 0, rev: 0, falhas: 0, em: Date.now(), msg: certDe(emps[0]) ? falta : null });
+      return [...pend];
+    });
+    for (const dl of dls) await linhaDf(dl);
+  }
   for (const e of emps) for (const tipo of ['saida', 'entrada']) {   // DF: Emitente primeiro, depois Destinatário
     if (!e[`baixar_${tipo}`]) continue;
     const mods = { 55: ['NFE'], 65: ['NFCE'] }[e.modelo] || ['NFE', 'NFCE'];
