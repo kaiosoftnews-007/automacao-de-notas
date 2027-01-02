@@ -434,7 +434,7 @@ function abrirAjuda() {
       <p><b>Buscar:</b> aperte <kbd>Ctrl</kbd> + <kbd>K</kbd> (ou <kbd>/</kbd>) em qualquer tela e digite o nome, o código, o CNPJ ou a IE da empresa.</p>
       <p><b>Ao vivo:</b> Painel geral, importação, atividades e alertas se atualizam sozinhos a cada 30 segundos. Clique em "Ao vivo" para atualizar na hora.</p>
       <p><b>Cartões:</b> clique num cartão de número para abrir a lista só com aquelas empresas.</p>
-      <p><b>Cores do download:</b> <span class="pill ok">OK</span> nota importada · <span class="pill pe">Na fila</span> pedido feito, esperando · <span class="pill pe">Atenção</span> um lado veio sem notas · <span class="pill er">Erro</span> precisa refazer · <span class="pill na">Não baixado</span> ainda não pedido.</p>
+      <p><b>Cores do download:</b> <span class="pill ok">OK</span> nota importada · <span class="pill pe">Na fila</span> pedido feito, esperando · <span class="pill pe">Atenção</span> um lado veio sem notas · <span class="pill sm">Sem movimento</span> sem notas de entrada e de saída · <span class="pill er">Erro</span> precisa refazer · <span class="pill na">Não baixado</span> ainda não pedido.</p>
       <p><b>Atividades mensais:</b> clique no quadradinho da obrigação para trocar: Pendente → OK → N/A → Atraso. Impt. Sefaz e Impt. Portal se marcam sozinhas pela importação.</p>
       <p><b>Várias empresas:</b> marque as caixinhas na Importação para baixar ou exportar só as escolhidas, e nas Atividades mensais para marcar todas de uma vez.</p>
       <p><b>Tabelas:</b> clique no título de uma coluna para ordenar; clique de novo para inverter.</p>
@@ -654,6 +654,7 @@ function statusDownload(b, emp) {
   if (lista.some(x => x?.status === 'erro')) return ['er', 'Erro'];
   if (lista.some(x => !x)) return ['na', 'Não baixado'];
   if (lista.some(x => ['fila', 'processando'].includes(x.status))) return ['pe', 'Na fila'];
+  if (semMovTudo(b, emp)) return ['sm', 'Sem movimento'];   // não é Atenção: nada a fazer
   if (lista.some(x => x.status === 'sem_notas')) return ['pe', 'Atenção'];
   return ['ok', 'OK'];
 }
@@ -786,7 +787,7 @@ async function pedirExecucao(escritorioId, ie = null) {
 
 // ---------- painel geral (admin) ----------
 // Situação do download de cada empresa numa palavra só (usada nos filtros e nas barras coloridas)
-const CHAVE_DL = { Erro: 'erro', 'Na fila': 'fila', 'Não baixado': 'nao', 'Atenção': 'atencao', OK: 'ok' };
+const CHAVE_DL = { Erro: 'erro', 'Na fila': 'fila', 'Não baixado': 'nao', 'Atenção': 'atencao', OK: 'ok', 'Sem movimento': 'semmov' };
 const chaveDl = (b, e) => CHAVE_DL[statusDownload(b, e)[1]] || 'fora';   // fora = sem IE ou desligado
 const emDiaEmp = (b, e) => OBRIG.every(([k]) => !['pendente', 'atrasado'].includes(statusEnt(b, e, k)));
 // Card de número: ícone, valor (com contagem animada), linha de apoio e barrinha de progresso.
@@ -828,7 +829,7 @@ async function telaPainel() {
     for (const e of emps) {
       r.ne += qtd(b, e, 'entrada') || 0; r.ns += qtd(b, e, 'saida') || 0;
       const k = chaveDl(b, e);
-      if (k !== 'fora') { r.base++; r[k === 'atencao' ? 'ok' : k]++; if (k === 'erro') r.iesErro.push(e.ie); }
+      if (k !== 'fora') { r.base++; r[['atencao', 'semmov'].includes(k) ? 'ok' : k]++; if (k === 'erro') r.iesErro.push(e.ie); }
       if (emDiaEmp(b, e)) r.emDia++;
     }
     totE += r.ne; totS += r.ns;
@@ -895,6 +896,7 @@ async function telaEntregas(filtro = { esc: '', mostrar: 'todas', busca: '' }) {
   const vez = ++st.vez;
   st.reexibir = () => telaEntregas(filtro);
   const b = await carregarBase(eAdmin() ? null : st.perfil.escritorio_id);
+  if (filtro.esc && !b.escritorios.some(e => e.id === filtro.esc)) filtro.esc = '';   // escritório excluído
   // Cards: contam as empresas do escritório filtrado; clicar num card mostra só as pendentes daquela obrigação.
   const doEsc = () => b.empresas.filter(e => !filtro.esc || e.escritorio_id === filtro.esc);
   const kpisHtml = () => {
@@ -957,7 +959,7 @@ async function telaEntregas(filtro = { esc: '', mostrar: 'todas', busca: '' }) {
     return telaEntregas(f);
   };
   $('#comp').onchange = e => { st.comp = e.target.value; recarregar(); };
-  if ($('#fesc')) $('#fesc').onchange = recarregar;
+  if ($('#fesc')) $('#fesc').onchange = e => { gravarLocal(chaveEsc('ativ'), e.target.value); recarregar(); };
   $('#fmos').onchange = recarregar;
   let espera; $('#fbus').oninput = () => { clearTimeout(espera); espera = setTimeout(async () => {   // filtra enquanto digita
     await recarregar(); const i = $('#fbus'); if (i) { i.focus(); i.setSelectionRange(i.value.length, i.value.length); } }, 350); };
@@ -1171,11 +1173,17 @@ function escolherContador(e, conts) {
     limparCache(); toast('Acesso salvo.');
   });
 }
-// Escritório escolhido: o do endereço, o último usado ou o primeiro da lista.
+// Escritório escolhido: o do endereço, o último usado (fica no navegador, por usuário) ou o primeiro da lista.
+const chaveEsc = tela => `automacao-esc:${tela}:${st.perfil.user_id}`;
 async function escritorioAtual(params) {
   const vez = ++st.vez;
-  let id = eAdmin() ? params.get('esc') || st.escImp || '' : st.perfil.escritorio_id;
+  if (!eAdmin()) return st.perfil.escritorio_id;
+  let id = params.get('esc') || st.escImp || '';
+  if (!id && lerLocal(chaveEsc('imp'))) {   // pode ter sido excluído depois: confere antes de usar
+    id = (await q(sb.from('escritorios').select('id').eq('id', lerLocal(chaveEsc('imp')))))[0]?.id || ''; if (vez !== st.vez) return null;
+  }
   if (!id) { id = (await q(sb.from('escritorios').select('id').order('nome').limit(1)))[0]?.id || ''; if (vez !== st.vez) return null; }
+  if (id) gravarLocal(chaveEsc('imp'), id);
   return st.escImp = id;
 }
 async function telaImportacao(params) {
@@ -1208,11 +1216,11 @@ async function telaSefaz(id, aba = 'empresas') {
   const mesNoSite = Object.values(b.dlMap).some(d => d.guardado_em);   // mês todo no formato antigo: o card conta como antes
   for (const e of b.empresas) {
     ne += qtd(b, e, 'entrada') || 0; ns += qtd(b, e, 'saida') || 0;
-    const k = chaveDl(b, e); if (k !== 'fora') { D.base++; D[!['ok', 'atencao'].includes(k) ? k : mesNoSite && faltaSefaz(b, e) ? 'antigo' : 'ok']++; }
+    const k = chaveDl(b, e); if (k !== 'fora') { D.base++; D[!['ok', 'atencao', 'semmov'].includes(k) ? k : mesNoSite && faltaSefaz(b, e) ? 'antigo' : 'ok']++; }
   }
   let corpo = '';
   const sel = selecao[id] = selecao[id] || new Set();
-  const ORD_DL = { Erro: 0, 'Atenção': 1, 'Na fila': 2, 'Não baixado': 3, OK: 4, Desligado: 5, 'Sem IE': 6 };
+  const ORD_DL = { Erro: 0, 'Atenção': 1, 'Na fila': 2, 'Não baixado': 3, OK: 4, 'Sem movimento': 4.5, Desligado: 5, 'Sem IE': 6 };
   const fe = st.fEsc[id] = st.fEsc[id] || { q: '' }; fe.chip = fe.chip || 'todas'; fe.cont = temCont ? fe.cont || '' : '';
   // DF sem procuração, ainda no certificado do escritório: oferece trocar.
   const semProc = e => eDF(e) && e.acesso_df !== 'proprio' && ['entrada', 'saida'].some(t => { const d = b.dlMap[e.id + t]; return d?.status === 'erro' && /não tem procuração/.test(d.mensagem || ''); });
@@ -1246,14 +1254,14 @@ async function telaSefaz(id, aba = 'empresas') {
   if (aba === 'empresas') {
     const cont = { erro: 0, fila: 0, nao: 0, atencao: 0, ok: 0, fora: 0, semmov: 0 };
     const linhas = b.empresas.map(e => {
-      const [c, l] = statusDownload(b, e), k = chaveDl(b, e), sm = semMovTudo(b, e);
-      cont[k]++; if (sm) cont.semmov++;
+      const [c, l] = statusDownload(b, e), k = chaveDl(b, e);
+      cont[k]++;
       const bx = e.ie || (String(e.uf || '').toUpperCase() === 'DF' ? String(e.cnpj || '').replace(/\D/g, '') : '');   // DF baixa pelo CNPJ
-      return `<tr class="click ${c === 'er' ? 'lin-er' : ''}" title="Clique na linha para abrir e editar a empresa" data-href="#/empresa/${e.id}" data-k="${k}" data-sm="${sm ? 1 : 0}" data-c="${e.contador_id || '-'}" data-t="${h(semAcento([e.razao_social, e.codigo, e.ie, e.cnpj, REGIMES[e.regime], nomeCont[e.contador_id]].join(' ')))} ${String(e.cnpj || '').replace(/\D/g, '')} ${String(e.ie || '').replace(/\D/g, '')}">
+      return `<tr class="click ${c === 'er' ? 'lin-er' : ''}" title="Clique na linha para abrir e editar a empresa" data-href="#/empresa/${e.id}" data-k="${k}" data-c="${e.contador_id || '-'}" data-t="${h(semAcento([e.razao_social, e.codigo, e.ie, e.cnpj, REGIMES[e.regime], nomeCont[e.contador_id]].join(' ')))} ${String(e.cnpj || '').replace(/\D/g, '')} ${String(e.ie || '').replace(/\D/g, '')}">
         <td class="chk-col">${bx ? `<input type="checkbox" class="selEmp" data-ie="${h(bx)}" aria-label="Selecionar ${h(e.razao_social)}" ${sel.has(bx) ? 'checked' : ''}>` : ''}</td><td>${h(e.codigo || '')}</td>
         <td class="nome" data-ord="${h(e.razao_social)}"><b>${h(e.razao_social)}</b><div class="info sub" title="CNPJ ${h(e.cnpj || '—')}">${e.ie ? 'IE ' + h(e.ie) : 'CNPJ ' + h(e.cnpj || '—')} · ${h(REGIMES[e.regime] || '—')}</div></td>
         <td data-ord="${eDF(e) ? 'DF' : h(nomeCont[e.contador_id] || '')}">${celAcesso(e)}</td>
-        <td data-ord="${ORD_DL[l] ?? 9}"><span class="pill ${sm ? 'sm' : c}">${sm ? 'Sem movimento' : l}</span>${infoDl(e, c, l)}</td>
+        <td data-ord="${ORD_DL[l] ?? 9}"><span class="pill ${c}">${l}</span>${infoDl(e, c, l)}</td>
         <td class="c">${qtd(b, e, 'entrada') ?? '—'}</td><td class="c">${qtd(b, e, 'saida') ?? '—'}</td>
         <td><div class="acts">${semProc(e) ? `<button type="button" class="btn s p" data-acesso-df="${e.id}" data-comecar="proprio">Usar certificado da empresa</button>` : ''}${bx ? `<button type="button" class="btn s ${c === 'er' && !semProc(e) ? 'p' : ''}" data-baixar-ie="${h(bx)}" title="Baixar só esta empresa">${c === 'er' ? 'Refazer' : 'Baixar'}</button>` : ''}</div></td></tr>`;
     }).join('');
@@ -1309,7 +1317,7 @@ async function telaSefaz(id, aba = 'empresas') {
     const tab = $('#tabEmp'); if (!tab) return;
     const t = semAcento(fe.q.trim()); let vis = 0;
     for (const tr of tab.tBodies[0].rows) {
-      const ok = (fe.chip === 'todas' || (fe.chip === 'semmov' ? tr.dataset.sm === '1' : tr.dataset.k === fe.chip)) && (!t || tr.dataset.t.includes(t)) && (!fe.cont || tr.dataset.c === fe.cont);
+      const ok = (fe.chip === 'todas' || tr.dataset.k === fe.chip) && (!t || tr.dataset.t.includes(t)) && (!fe.cont || tr.dataset.c === fe.cont);
       tr.hidden = !ok; if (ok) vis++;
     }
     $$('[data-chip]').forEach(c => c.classList.toggle('on', c.dataset.chip === fe.chip));
@@ -2073,7 +2081,8 @@ async function rota() {
   const p = path.split('/').filter(Boolean);
   try {
     if (!p.length) return await telaPainel();
-    if (p[0] === 'entregas') return await telaEntregas({ esc: params.get('esc') || '', mostrar: params.get('mostrar') || 'todas', busca: params.get('busca') || '' });
+    // Pelo menu (sem filtro no endereço), volta no último escritório escolhido; os cards do Painel geral continuam mostrando todos.
+    if (p[0] === 'entregas') return await telaEntregas({ esc: params.get('esc') || (!qs && eAdmin() && lerLocal(chaveEsc('ativ'))) || '', mostrar: params.get('mostrar') || 'todas', busca: params.get('busca') || '' });
     if (p[0] === 'escritorios') return await telaEscritorios();
     if (p[0] === 'importacao') return await telaImportacao(params);
     if (p[0] === 'relatorios') { const esc = await escritorioAtual(params); return esc == null ? undefined : await telaNacional(esc, 'relatorio'); }
