@@ -1,8 +1,8 @@
 // Portal Nacional (NFS-e): notas de serviço tomadas e prestadas. A busca roda na função do Supabase (supabase/functions/nacional).
-import { NACIONAL_URL } from './config.js?v=202701012100';
-import { cnpjValido } from './cnpj.js?v=202701012100';
-import * as pc from './pasta-pc.js?v=202701012100';
-import { resumir, relatorioHtml, gerarPdf, zipar } from './relatorio-nfse.js?v=202701012100';
+import { NACIONAL_URL } from './config.js?v=202701012115';
+import { cnpjValido } from './cnpj.js?v=202701012115';
+import * as pc from './pasta-pc.js?v=202701012115';
+import { resumir, relatorioHtml, gerarPdf, zipar } from './relatorio-nfse.js?v=202701012115';
 
 const SIT = {   // situação: [cor do selo, texto, cor da bolinha]
   importadas: ['ok', 'Com notas', 'g'], sem_movimento: ['sm', 'Sem movimento', 'z'], nao_consultada: ['na', 'Não consultada', 'z'],
@@ -21,7 +21,7 @@ function situacao(e, temA1) {
   if (!cnpjOk(e)) return 'cnpj';
   if (!e.ativa) return 'desativada';
   if (!temCert(e, temA1)) return 'certificado';
-  if (e.pendente) return 'andamento';
+  if (e.pendente && !e.espera_ate) return 'andamento';
   if (e.status === 'procuracao') return 'sem_procuracao';
   if (e.status === 'certificado') return 'certificado';
   if (e.status === 'erro' || e.status === 'limite') return 'erro';
@@ -34,6 +34,7 @@ function detalhe(e, temA1) {
   if (!cnpjOk(e)) return 'O dígito verificador não confere. Corrija o CNPJ no cadastro da empresa.';
   if (!e.ativa) return '';
   if (!temCert(e, temA1)) return e.acesso === 'proprio' ? 'Cadastre o certificado da empresa' : 'Cadastre o A1 do escritório';
+  if (e.espera_ate) return `Nova consulta às ${hora(e.espera_ate)} (1 hora depois da última)`;
   if (e.pendente) return e.mensagem || (e.status === 'na_fila' ? 'Na fila' : 'Lendo as notas do portal');
   if (e.status === 'procuracao') return 'A empresa não tem procuração válida para o CNPJ do certificado do escritório.';
   return e.mensagem || '';
@@ -43,6 +44,7 @@ const partes = r => [['ISS', r?.iss], ['INSS', r?.inss], ['IRRF', r?.irrf], ['PI
   ['Outros', (r?.total || 0) - (r?.iss || 0) - (r?.inss || 0) - (r?.irrf || 0) - (r?.csll || 0)]].filter(x => x[1] > 0).map(([k, v]) => `${k} ${real(v)}`).join(' · ');
 const data = d => new Date(d).toLocaleDateString('pt-BR', { timeZone: 'America/Sao_Paulo' });
 const quandoDia = d => new Date(d).toLocaleString('pt-BR', { timeZone: 'America/Sao_Paulo', day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }).replace(',', ' às');
+const hora = d => new Date(d).toLocaleTimeString('pt-BR', { timeZone: 'America/Sao_Paulo', hour: '2-digit', minute: '2-digit' });
 const diaMes = d => data(d).slice(0, 5);
 const novasDe = e => (e.novas_tomadas || 0) + (e.novas_prestadas || 0);
 const diasPara = d => Math.ceil((new Date(d) - Date.now()) / 86400000);
@@ -404,7 +406,7 @@ export function criarTelaNacional(f) {
     const A = E.filter(e => e.ativa && !ehCpf(e)), mes = compNome(st.comp), fechado = comp() < new Date().toLocaleDateString('en-CA', { timeZone: 'America/Sao_Paulo' }).slice(0, 7);
     const feitas = A.filter(e => e.fechada_em), ultima = feitas.map(e => e.concluida_em).sort().at(-1), de2 = feitas.filter(e => new Date(e.concluida_em) > new Date(e.fechada_em));
     const com = feitas.filter(e => novasDe(e) || e.canceladas_depois), total = com.reduce((t, e) => t + novasDe(e), 0), canc = com.reduce((t, e) => t + e.canceladas_depois, 0);
-    const andando = A.filter(e => e.pendente).length, problema = A.filter(e => !e.pendente && ['cnpj', 'sem_procuracao', 'certificado', 'erro'].includes(situacao(e, temA1))).length;
+    const andando = A.filter(e => e.pendente && !e.espera_ate).length, problema = A.filter(e => !e.pendente && ['cnpj', 'sem_procuracao', 'certificado', 'erro'].includes(situacao(e, temA1))).length;
     const linha = e => `<div><b>${h(e.nome)}</b>: ${[novasDe(e) ? `${[e.novas_tomadas && plural(e.novas_tomadas, 'tomada', 'tomadas'), e.novas_prestadas && plural(e.novas_prestadas, 'prestada', 'prestadas')].filter(Boolean).join(' e ')} · ${real(e.novas_valor)}` : '', e.canceladas_depois ? plural(e.canceladas_depois, 'nota cancelada', 'notas canceladas') : ''].filter(Boolean).join(' · ')}${e.novas_em ? ` <span class="sub">em ${diaMes(e.novas_em)}</span>` : ''}</div>`;
     const corpo = !fechado ? `<div class="sub">${mes} ainda não acabou. O aviso vale para mês fechado: escolha a competência no topo.</div>`
       : !feitas.length ? `<div class="sub">Ainda não houve busca depois do fim de ${mes}. A primeira serve de base; nas próximas, o painel mostra o que entrou de novo.</div>`
@@ -430,7 +432,7 @@ export function criarTelaNacional(f) {
     let p = null, erro = null, drv = null;
     if (esc && aba !== 'relatorio') try { [p, drv] = await Promise.all([aba === 'notas' ? guardado(`nac|${esc}|${comp()}`, painelDe(esc, comp())) : chamar('painel', { competencia: comp() }), aba === 'config' ? chamar('drive').catch(() => null) : null]); } catch (e) { erro = e; }
     if (vez !== st.vez) return;
-    st.nacAndando = !!p?.empresas.some(e => e.pendente);   // busca em andamento: o painel atualiza a cada 10 s
+    st.nacAndando = !!p?.empresas.some(e => e.pendente && !e.espera_ate);   // busca em andamento: o painel atualiza a cada 10 s
 
     const topo = (acoes = '') => aba === 'relatorio' ? topoRelatorio(escs, esc) : `${topoImportacao(escs, esc, 'portal', acoes)}
       <div class="tabs"><button type="button" class="tab ${aba === 'notas' ? 'on' : ''}" data-aba="notas">Notas</button><button type="button" class="tab ${aba === 'config' ? 'on' : ''}" data-aba="config">Certificados e rotina</button></div>`;
@@ -505,6 +507,7 @@ export function criarTelaNacional(f) {
     const faltaA1 = prop.filter(e => !e.tem_a1).length, vencem = prop.filter(e => e.tem_a1 && vencendo(e.a1_validade)).length;
     const canc = k => soma(k + '_canceladas') ? plural(soma(k + '_canceladas'), 'cancelada', 'canceladas') : 'nenhuma cancelada';
     const passa = { todas: () => true, com: temNotas, tomadas: e => e.tomadas > 0, prestadas: e => e.prestadas > 0, retencao: e => e.ret_total > 0, procuracao: e => e.ativa && e.acesso !== 'proprio', proprio: e => e.ativa && e.acesso === 'proprio' };
+    passa.hoje = e => conta1(e) && foiHoje(e); passa.falta = e => conta1(e) && !foiHoje(e);
     const passaChip = e => (passa[u.chip] || (x => sit(x) === u.chip))(e);
     const cel = (e, k) => { if (!e[k] && !e.concluida_em) return '—';
       return `${e[k] ? `<button type="button" class="btn s" data-ver="${k}" data-id="${e.id}" aria-label="Ver notas ${k} de ${h(e.nome)}">${n(e[k])}</button>` : '0'}`; };
@@ -513,6 +516,9 @@ export function criarTelaNacional(f) {
     const celCanc = e => { if (!e.concluida_em && !temNotas(e)) return '—'; const x = cancDe(e), y = analiseDe(e);
       return `<span class="${x ? 'er-t' : ''}" title="${plural(e.tomadas_canceladas, 'tomada', 'tomadas')} · ${plural(e.prestadas_canceladas, 'prestada', 'prestadas')}">${x ? `<b>${n(x)}</b>` : '0'}</span>${y ? `<div class="info er-t">${y} em análise</div>` : ''}`; };
     const celRet = e => { if (!e.concluida_em && !temNotas(e)) return '—'; return e.ret_total ? `<b>${real(e.ret_total)}</b><div class="info sub">Tomados ${real(e.ret_tomadas || 0)}<br>Prestados ${real(e.ret_prestadas || 0)}</div>` : real(0); };
+    // Entram na conta de "buscadas hoje" as empresas que o painel consegue buscar.
+    const conta1 = e => e.ativa && !ehCpf(e) && cnpjOk(e), hojeBr = data(Date.now()), foiHoje = e => !!e.ultima_busca && data(e.ultima_busca) === hojeBr;
+    const nHoje = E.filter(e => conta1(e) && foiHoje(e)).length, nFalta = E.filter(e => conta1(e) && !foiHoje(e)).length;
     const podeBuscar = e => temCert(e, p.tem_a1) && e.ativa && cnpjOk(e) && !e.pendente;
     await layout(vez, 'importacao', `${topo(`<button type="button" class="btn p" id="buscar" ${E.some(podeBuscar) ? '' : 'disabled'}>▶ Buscar todas</button>
         <button type="button" class="btn" id="zip" ${com ? '' : 'disabled'}>Baixar ZIP do mês</button>
@@ -529,6 +535,8 @@ export function criarTelaNacional(f) {
       <div class="chips"><label class="busca" style="flex:0 1 300px;height:38px"><input id="nq" placeholder="Buscar empresa, código ou CNPJ" aria-label="Buscar empresa" value="${h(u.busca)}"></label>
         <button type="button" class="chip ${u.chip === 'todas' ? 'on' : ''}" data-k="todas">Todas <em>${E.length}</em></button>
         ${ret ? `<button type="button" class="chip ${u.chip === 'retencao' ? 'on' : ''}" data-k="retencao">Com retenção <em>${E.filter(e => e.ret_total > 0).length}</em></button>` : ''}
+        <button type="button" class="chip ${u.chip === 'hoje' ? 'on' : ''}" data-k="hoje" title="Empresas consultadas no Portal Nacional hoje">Buscadas hoje <em>${nHoje}</em></button>
+        ${nFalta ? `<button type="button" class="chip ${u.chip === 'falta' ? 'on' : ''}" data-k="falta" title="Empresas que ainda não foram consultadas hoje">Falta buscar hoje <em>${nFalta}</em></button>` : ''}
         ${Object.entries(SIT).filter(([k]) => k !== 'cpf' && conta(k)).map(([k, s]) => `<button type="button" class="chip ${u.chip === k ? 'on' : ''}" data-k="${k}"><i class="${s[2]}"></i>${s[1]} <em>${conta(k)}</em></button>`).join('')}</div>
       <div class="card selbar" id="nsel" hidden><span id="nselq"></span><button type="button" class="btn s p" id="nselb">Buscar selecionadas</button><button type="button" class="btn s" id="nsell">Limpar</button></div>
       <section class="card tbl-wrap">${E.length ? `<table class="tbl tnac"><thead><tr><th class="chk-col" data-nosort><input type="checkbox" id="nt" aria-label="Selecionar todas"></th><th>Código</th><th>Empresa</th><th>Acesso</th><th>Situação</th><th class="c">Tomadas</th><th class="c">Prestadas</th><th class="c">Canceladas</th><th class="dir">Retidos</th><th data-nosort></th></tr></thead><tbody>
@@ -536,7 +544,7 @@ export function criarTelaNacional(f) {
           return `<tr data-linha="${e.id}" class="${s === 'erro' || s === 'cnpj' ? 'lin-er' : ''}"><td class="chk-col"><input type="checkbox" data-sel="${e.id}" aria-label="Selecionar ${h(e.nome)}" ${podeBuscar(e) ? '' : 'disabled'} ${u.sel.has(e.id) ? 'checked' : ''}></td><td>${h(e.codigo || '—')}</td>
           <td class="nome" data-ord="${h(e.nome)}"><b>${h(e.nome)}</b><div class="info sub">${ehCpf(e) ? 'CPF ' : ''}${h(e.cnpj || 'Sem CNPJ')}</div></td>
           <td data-ord="${e.ativa ? e.acesso : ''}">${!e.ativa || s === 'cpf' ? '—' : `<button type="button" class="acesso" data-acesso="${e.id}" title="Clique para mudar o acesso">${e.acesso === 'proprio' ? `<span class="pill ${e.tem_a1 ? 'mu' : 'pe'}">Certificado próprio</span><div class="info ${e.tem_a1 && vencendo(e.a1_validade) ? 'er-t' : 'sub'}">${e.tem_a1 ? vence(e.a1_validade) : 'falta cadastrar'}</div>` : '<span class="pill cont">Procuração</span><div class="info sub">pelo A1 do escritório</div>'}</button>`}</td>
-          <td data-ord="${SIT[s][1]}">${s === 'cpf' ? '<span title="Cadastro com CPF: não importa do Portal Nacional">—</span>' : `<span class="pill ${SIT[s][0]}">${SIT[s][1]}</span>${novasDe(e) ? ` <span class="pill pe" title="Entrou depois da primeira busca do mês fechado">${plural(novasDe(e), 'nova', 'novas')} em ${diaMes(e.novas_em)}</span>` : ''}${e.canceladas_depois ? ` <span class="pill pe" title="Cancelada depois da primeira busca do mês fechado">${plural(e.canceladas_depois, 'cancelada', 'canceladas')} depois</span>` : ''}`}${d ? `<div class="info sub" title="${h(d)}">${h(d)}</div>` : e.concluida_em ? `<div class="info sub">${quando(e.concluida_em)}</div>` : ''}</td>
+          <td data-ord="${SIT[s][1]}">${s === 'cpf' ? '<span title="Cadastro com CPF: não importa do Portal Nacional">—</span>' : `<span class="pill ${SIT[s][0]}">${SIT[s][1]}</span>${novasDe(e) ? ` <span class="pill pe" title="Entrou depois da primeira busca do mês fechado">${plural(novasDe(e), 'nova', 'novas')} em ${diaMes(e.novas_em)}</span>` : ''}${e.canceladas_depois ? ` <span class="pill pe" title="Cancelada depois da primeira busca do mês fechado">${plural(e.canceladas_depois, 'cancelada', 'canceladas')} depois</span>` : ''}`}${d ? `<div class="info sub" title="${h(d)}">${h(d)}</div>` : ''}${conta1(e) ? `<div class="info sub">${e.ultima_busca ? 'Última busca: ' + quando(e.ultima_busca) : 'Ainda não buscada'}</div>` : ''}</td>
           <td class="c" data-ord="${e.tomadas}">${cel(e, 'tomadas')}</td><td class="c" data-ord="${e.prestadas}">${cel(e, 'prestadas')}</td>
           <td class="c" data-ord="${cancDe(e)}">${celCanc(e)}</td><td class="dir" data-ord="${e.ret_total}">${celRet(e)}</td>
           <td><div class="acts">${s === 'cpf' ? '' : s === 'cnpj' ? `<a class="btn s p" style="display:inline-flex;align-items:center;text-decoration:none" href="#/empresa/${e.id}">Corrigir cadastro</a>` : !e.ativa ? `<button type="button" class="btn s" data-liga="${e.id}" ${e.apta ? '' : 'disabled'}>Habilitar</button>`
@@ -554,7 +562,7 @@ export function criarTelaNacional(f) {
     };
     const filtrar = () => { const ids = new Set(visiveis().map(e => e.id)); $$('[data-linha]').forEach(tr => { tr.hidden = !ids.has(tr.dataset.linha); }); if ($('#nvazio')) $('#nvazio').hidden = ids.size > 0; pintarSel(); };
     filtrar();
-    const buscar = (bt, ids) => agir(bt, 'buscar', { empresas: ids, competencia: comp() }, r => r.novos ? `${plural(r.novos, 'empresa entrou', 'empresas entraram')} na fila.` : 'Nenhuma busca nova entrou na fila.');
+    const buscar = (bt, ids) => agir(bt, 'buscar', { empresas: ids, competencia: comp() }, r => r.novos ? `${plural(r.novos, 'empresa entrou', 'empresas entraram')} na fila.${r.esperam ? ` ${plural(r.esperam, 'foi consultada', 'foram consultadas')} há menos de 1 hora e ${r.esperam === 1 ? 'espera' : 'esperam'} até ${hora(r.ate)}.` : ''}` : 'Nenhuma busca nova entrou na fila.');
     $('#nq').oninput = e => { u.busca = e.target.value; filtrar(); };
     $$('[data-k]').forEach(b => b.onclick = () => { u.chip = u.chip === b.dataset.k ? 'todas' : b.dataset.k; st.nacional(); });
     $$('[data-sel]').forEach(c => c.onchange = () => { c.checked ? u.sel.add(c.dataset.sel) : u.sel.delete(c.dataset.sel); pintarSel(); });

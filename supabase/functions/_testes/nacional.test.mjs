@@ -104,6 +104,15 @@ test('certificado, fila, notas, cancelamento, ZIP e permissões', { skip: !DB &&
   const [a, b] = p.empresas;
   assert.deepEqual([a.tomadas, a.prestadas, a.prestadas_canceladas, a.ret_irrf, a.status], [1, 1, 1, 1500, 'ok']);
   assert.ok(a.concluida_em); assert.equal(b.status, 'procuracao');
+  // Buscar de novo: antes de 1 hora espera (e diz até quando); depois, a data da última busca muda mesmo sem nota nova.
+  const denovo = await ok('buscar', { empresas: [E1], competencia: '2026-11' }); assert.deepEqual([denovo.novos, denovo.esperam, Boolean(denovo.ate)], [1, 1, true]);
+  await executar();
+  assert.ok((await ok('painel', { competencia: '2026-11' })).empresas.find((e) => e.id === E1).espera_ate);
+  await q(`update nacional.empresas set ultima_busca = now() - interval '3 days', proxima_busca = now() where company_id = '${E1}'`);
+  await q(`update nacional.consultas set concluida_em = now() - interval '3 days' where company_id = '${E1}'`);
+  assert.equal((await fila('segredo')).status, 202); await executar();
+  const refeita = (await ok('painel', { competencia: '2026-11' })).empresas.find((e) => e.id === E1);
+  assert.equal(refeita.espera_ate, null); for (const d of [refeita.ultima_busca, refeita.concluida_em]) assert.ok(Date.now() - new Date(d) < 60_000, 'a data da última busca tem que mudar');
   assert.equal((await ok('documentos', { competencia: '2026-11', empresa: E1, tipo: 'prestadas', pagina: 0 })).notas[0].cancelada, true);
 
   const zip = Buffer.from(await (await api('arquivos', { competencia: '2026-11' })).arrayBuffer());

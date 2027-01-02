@@ -55,6 +55,8 @@ export function criarNfse({ q, tx, exigir, cifrar, decifrar, moduloLiberado, mon
       conf(office),
       q(`select c.id, c.razao_social as nome, c.codigo as codigo, c.cnpj, c.pasta,
         coalesce(n.ativa, false) as ativa, coalesce(n.acesso, 'procuracao') as acesso, n.a1_cifrado is not null as tem_a1, n.a1_validade, n.status, n.mensagem, n.ultima_busca,
+        -- Pedida menos de 1 hora depois da última consulta: espera até esta hora.
+        case when n.status = 'na_fila' and n.proxima_busca > now() + interval '90 seconds' then n.proxima_busca end as espera_ate,
         coalesce(n.proxima_busca is not null and n.status in ('na_fila', 'sincronizando'), false) as pendente,
         s.concluida_em, s.fechada_em,
         coalesce(t.novas_tomadas, 0) as novas_tomadas, coalesce(t.novas_prestadas, 0) as novas_prestadas, coalesce(t.novas_valor, 0)::float8 as novas_valor,
@@ -227,12 +229,14 @@ export function criarNfse({ q, tx, exigir, cifrar, decifrar, moduloLiberado, mon
       where n.office_id = $1 and n.ativa and c.id = n.company_id and c.escritorio_id = n.office_id and c.ativa
         and n.cnpj = ${cnpjSql} and ($2::uuid[] is null or n.company_id = any($2))
         and n.status not in ('na_fila', 'sincronizando') and ${temCertificado}
-        and ($3::text is null or $3 <= to_char(${mesBrasil}, 'YYYY-MM'))`, [office, d.empresas, comp]);
+        and ($3::text is null or $3 <= to_char(${mesBrasil}, 'YYYY-MM'))
+      returning case when n.proxima_busca > now() + interval '90 seconds' then n.proxima_busca end as ate`, [office, d.empresas, comp]);
     if (!r.rowCount) {
       const { rows } = await q(`select 1 from nacional.empresas n where office_id = $1 and ativa and ($2::uuid[] is null or company_id = any($2)) and ${temCertificado} limit 1`, [office, d.empresas]);
       exigir(rows.length, 'Cadastre o certificado A1 antes de buscar.');
     }
-    return { novos: r.rowCount };
+    const esperas = r.rows.map((x) => x.ate).filter(Boolean).sort((a, b) => a - b);
+    return { novos: r.rowCount, esperam: esperas.length, ate: esperas.at(-1) ?? null };
   }
 
   async function executar() {

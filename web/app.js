@@ -1,7 +1,7 @@
-import { cnpjValido } from './cnpj.js?v=202701012100';
+import { cnpjValido } from './cnpj.js?v=202701012115';
 import { createClient } from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.49.4/+esm';
-import { SUPABASE_URL, SUPABASE_KEY } from './config.js?v=202701012100';
-import { criarTelaNacional } from './nacional.js?v=202701012100';
+import { SUPABASE_URL, SUPABASE_KEY } from './config.js?v=202701012115';
+import { criarTelaNacional } from './nacional.js?v=202701012115';
 
 const sb = createClient(SUPABASE_URL, SUPABASE_KEY);
 // Toda gravação feita pelo painel joga fora os dados guardados (guardado()), para a tela seguinte vir atualizada.
