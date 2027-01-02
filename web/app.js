@@ -1,7 +1,7 @@
-import { cnpjValido } from './cnpj.js?v=202701012350';
+import { cnpjValido } from './cnpj.js?v=202701012358';
 import { createClient } from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.49.4/+esm';
-import { SUPABASE_URL, SUPABASE_KEY } from './config.js?v=202701012350';
-import { criarTelaNacional } from './nacional.js?v=202701012350';
+import { SUPABASE_URL, SUPABASE_KEY } from './config.js?v=202701012358';
+import { criarTelaNacional } from './nacional.js?v=202701012358';
 
 const sb = createClient(SUPABASE_URL, SUPABASE_KEY);
 // Toda gravação feita pelo painel joga fora os dados guardados (guardado()), para a tela seguinte vir atualizada.
@@ -778,7 +778,7 @@ async function pedirExecucao(escritorioId, ie = null) {
     // Extensão do Chrome instalada: ela faz o login na Sefaz e baixa as notas.
     const pedido = { escritorio_id: escritorioId, execucao_id: exe.id, ie, comp: st.comp };   // competência escolhida no painel
     window.postMessage({ tipo: 'automacao-notas:executar', ...pedido, abriu: false }, location.origin);
-    toast('Download iniciado numa aba da Sefaz em segundo plano. Se precisar da verificação, aparece um aviso no canto da tela.');
+    toast('Pedido enviado à extensão deste computador. O andamento aparece na coluna Situação.');
   } else {
     toast('Pedido enviado. Instale a extensão "Automação de Notas" no Chrome (ou ligue o robô) para baixar.');
   }

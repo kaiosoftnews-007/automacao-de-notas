@@ -973,12 +973,15 @@ async function cuidarProprios() {
     const ocupada = agora - (x.dfRodando || 0) < 12 * 60e3 || agora - (x.dfAbriuEm || 0) < 3 * 60e3;
     if (ocupada) return;
     const { certTroca: t } = await get('certTroca'), usando = await chrome.storage.managed.get(['id', 'vez']).catch(() => ({}));
-    if (t && usando.vez !== t.vez && agora - t.em < 17 * 60e3) return;   // esperando o Chrome ler a regra nova
+    const trocando = t && usando.vez !== t.vez && agora - t.em < 17 * 60e3;   // esperando o Chrome ler a regra nova
     if (normal && !await vezDeProprio()) { if (x.dfAbrir) setTimeout(() => abrirDf(false).catch(() => {}), 100); return; }
     const { dfVolta = {}, regraEsc } = await get(['dfVolta', 'regraEsc']), vez = await vezDeProprio();
     // Empresa visitada há menos de 2 h espera, a não ser que tenha pedido novo depois da visita.
     const esperando = i => dfVolta[i.cert] > agora && !(i.estado === 'a_solicitar' && i.em > dfVolta[i.cert] - 2 * 3600e3);
     const pend = itens.filter(i => i.cert && PEND_DF.includes(i.estado) && !esperando(i));
+    // 3.17.1: se a espera era pelo certificado do escritório e não há nada dele para pedir, passa direto para o da empresa.
+    if (trocando && (vez || !pend.length)) return;
+    for (const c of new Set(pend.filter(i => /^Falta entrar/.test(i.msg || '')).map(i => i.cert))) await avisarProprio(c, 'Na fila: entra com o certificado da empresa quando chegar a vez.');
     if (pend.length && await chrome.extension.isAllowedIncognitoAccess()) {
       const lista = await certificados();
       pend.sort((a, b) => (b.cert === vez?.cert) - (a.cert === vez?.cert) || (b.estado === 'a_solicitar') - (a.estado === 'a_solicitar') || a.em - b.em);
@@ -986,11 +989,16 @@ async function cuidarProprios() {
         const c = acharCert(lista, cert);
         if (!c) { await semCertificado(cert); continue; }
         if (vez?.cert !== cert) await set({ dfVez: { cert, em: agora } });
-        if (!await regraPronta(c)) return;
+        try {
+          if (!await regraPronta(c)) {
+            const { certTroca } = await get('certTroca');
+            return avisarProprio(cert, `Trocando para o certificado desta empresa. A janela abre sozinha até as ${new Date(certTroca.em + 18 * 60e3).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}.`);
+          }
+        } catch (e) { await set({ dfVez: null }); return avisarProprio(cert, 'Não consegui trocar o certificado neste computador: ' + e.message); }
         if ((await chrome.windows.getAll()).some(w => w.incognito)) return avisarProprio(cert, 'Feche as janelas anônimas do Chrome: a empresa entra com o certificado dela em uma janela nova.');
         const w = await chrome.windows.create({ url: DF_DEC, incognito: true, focused: false });
         await set({ dfVez: { cert, em: Date.now() }, dfPriv: { cert, nome: itens.find(i => i.cert === cert).nome, aba: w.tabs[0].id, janela: w.id, rodando: 0, auto: true, em: Date.now() } });
-        return;
+        return avisarProprio(cert, 'Entrando com o certificado da empresa.');
       }
     }
     // Nenhuma empresa da vez: volta para o certificado do escritório e libera a janela normal.
