@@ -128,7 +128,7 @@ automacao-de-notas/
 | `0043_portal_nacional_drive.sql` | Google Drive: credencial, conta por escritório, fila de envio e arquivos salvos |
 | `0046_acesso_df.sql` | `empresas.acesso_df`: DF pelo certificado do escritório ou da própria empresa |
 | `0045_desempenho_permissoes.sql` | Permissão conferida uma vez por consulta (não por linha) e índices de downloads e alertas |
-| `0031_contadores_por_empresa.sql` | Contadores por empresa (`contadores`, `empresas.contador_id`, senha no Vault) + cadastro do escritório RM CONTABILIDADE |
+| `0031_contadores_por_empresa.sql` | Contadores por empresa (`contadores`, `empresas.contador_id`, senha no Vault) (a carga de dados de um escritório cliente saiu do repositório) |
 
 Mudança no banco = novo arquivo `0007_….sql` aqui **e** rodar no SQL Editor do Supabase.
 
